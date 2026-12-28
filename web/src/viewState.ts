@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import type { Confidence, Direction } from "./api";
+import type { Confidence, Direction, GraphName, Params } from "./api";
 import { ecosystemOf, languagesOf } from "./format";
 
 // What a link to the app restores. It lives in the query string.
@@ -23,9 +23,15 @@ export type ViewState = {
   file: string; // path
   package: string; // "<ecosystem>:<name>"
   confidence: Confidence; // the least that is shown
+  // The drawer
+  panel: PanelName | "";
+  question: string; // id of the question that was asked last
+  params: Params; // those given for it
+  show: boolean; // its answer is on the canvas
 };
 
-export type ViewName = "files" | "packages" | "calls";
+export type ViewName = GraphName;
+export type PanelName = "questions" | "cypher";
 
 export type ColorBy = "language" | "directory" | "community" | "package" | "file" | "type";
 export type SizeBy = "degree" | "in" | "out" | "files" | "loc";
@@ -65,7 +71,23 @@ const defaults: ViewState = {
   file: "",
   package: "",
   confidence: "import",
+  panel: "",
+  question: "",
+  params: {},
+  show: false,
 };
+
+const PARAM = "q."; // what the names of the parameters of a question start with
+
+/** No node id is a number, so the text of a parameter tells its type. */
+function parseParams(q: URLSearchParams): Params {
+  const params: Params = {};
+  for (const [name, text] of q) {
+    if (!name.startsWith(PARAM)) continue;
+    params[name.slice(PARAM.length)] = /^(true|false|\d+)$/.test(text) ? JSON.parse(text) : text;
+  }
+  return params;
+}
 
 /** The grouping, by default one that divides what is shown: a package is within one directory. */
 export function coloringOf(v: ViewState): ColorBy {
@@ -102,6 +124,10 @@ function parse(search: string): ViewState {
     file: q.get("file") ?? "",
     package: q.get("package") ?? "",
     confidence: oneOf(q.get("confidence"), confidences, defaults.confidence),
+    panel: oneOf(q.get("panel"), ["questions", "cypher"], ""),
+    question: q.get("q") ?? "",
+    params: parseParams(q),
+    show: q.get("show") === "1",
   };
 }
 
@@ -127,6 +153,12 @@ function format(v: ViewState): string {
     if (v.package) q.set("package", v.package);
     if (v.confidence !== defaults.confidence) q.set("confidence", v.confidence);
   }
+  if (v.panel) q.set("panel", v.panel);
+  if (v.question) {
+    q.set("q", v.question);
+    for (const [name, value] of Object.entries(v.params)) q.set(PARAM + name, String(value));
+    if (v.show) q.set("show", "1");
+  }
   return `?${q}`;
 }
 
@@ -137,8 +169,9 @@ export function useViewState() {
     const url = format(state);
     if (url === location.search) return;
     // Going from function to function is navigation, so the back button works.
-    const { repo, view, focus, file, package: pkg } = last.current;
-    const moved = repo === state.repo && (view !== state.view || focus !== state.focus || file !== state.file || pkg !== state.package);
+    const { repo, view, focus, file, package: pkg, question, show } = last.current;
+    const asked = question !== state.question || show !== state.show;
+    const moved = repo === state.repo && (asked || view !== state.view || focus !== state.focus || file !== state.file || pkg !== state.package);
     if (moved) history.pushState(null, "", url);
     else history.replaceState(null, "", url);
   }, [state]);
@@ -163,6 +196,9 @@ export const openRepo = (repo: string): Partial<ViewState> => ({
   focus: "",
   file: "",
   package: "",
+  question: "",
+  params: {},
+  show: false,
 });
 
 /** The part of the repo in the Calls view; without any it is all of it. */

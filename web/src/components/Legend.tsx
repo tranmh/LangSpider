@@ -2,11 +2,11 @@ import type { Confidence } from "../api";
 import { count } from "../format";
 import { confidences } from "../graph/confidence";
 import type { Grouping } from "../graph/grouping";
-import type { ViewName } from "../viewState";
+import type { LoadedGraph } from "../graph/model";
 import { Swatch } from "./Swatch";
 
 type Props = {
-  kind: ViewName;
+  kind: LoadedGraph["kind"];
   grouping: Grouping;
   typeOnly: boolean; // such imports are drawn
   confidence: Confidence; // the least that is drawn
@@ -36,7 +36,7 @@ export function Legend({ kind, grouping, typeOnly, confidence, onHover }: Props)
           </li>
         ))}
       </ul>
-      {kind === "packages" ? (
+      {kind === "result" ? null : kind === "packages" ? (
         <>
           <p>
             <Swatch slot={null} /> internal

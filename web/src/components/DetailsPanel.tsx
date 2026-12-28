@@ -1,11 +1,13 @@
 import { useState, type ReactNode } from "react";
-import type { Confidence, Details, Graph, GraphEdge, GraphNode, Repo, Stats } from "../api";
+import type { Confidence, Details, Graph, GraphEdge, GraphNode, Params, Repo, Stats } from "../api";
 import { compact, count, ecosystemName, ecosystemOf, languageName, plural } from "../format";
 import { languageSlots } from "../graph/grouping";
 import { fullName, splitName } from "../graph/names";
 import type { Async } from "../hooks";
 import type { CallScope, ViewName } from "../viewState";
 import { confidences } from "../graph/confidence";
+import { AskActions } from "./AskActions";
+import { CopyButton } from "./CopyButton";
 import { FunctionRow } from "./FunctionDetails";
 import { Icon } from "./Icon";
 import { DeclaredDependencies } from "./PackageDetails";
@@ -21,10 +23,11 @@ type NodeProps = {
   onExpand: (id: string) => void;
   onFolder: (prefix: string) => void;
   onCalls: (scope: CallScope) => void;
+  onAsk: (question: string, params: Params) => void;
   onClose: () => void;
 };
 
-export function FileDetails({ node, neighbors, details, onNavigate, onExpand, onFolder, onCalls, onClose }: NodeProps) {
+export function FileDetails({ node, neighbors, details, onNavigate, onExpand, onFolder, onCalls, onAsk, onClose }: NodeProps) {
   const [dir, name] = splitName(node);
   // While another node loads, neighbors still belongs to the previous one.
   const data = neighbors.data?.nodes[0]?.id === node.id ? neighbors.data : undefined;
@@ -77,6 +80,7 @@ export function FileDetails({ node, neighbors, details, onNavigate, onExpand, on
         </button>
         <CopyButton text={node.path} label="Copy path" />
       </div>
+      <AskActions node={node} onAsk={onAsk} />
       {details?.functions && details.functions.length > 0 && (
         <button className="link details-folder" onClick={() => onCalls({ file: node.path })}>
           Open call graph of this file
@@ -143,23 +147,6 @@ export function FileDetails({ node, neighbors, details, onNavigate, onExpand, on
         </button>
       )}
     </aside>
-  );
-}
-
-export function CopyButton({ text, label }: { text: string; label: string }) {
-  const [copied, setCopied] = useState(false);
-  return (
-    <button
-      className="button"
-      onClick={() =>
-        navigator.clipboard.writeText(text).then(() => {
-          setCopied(true);
-          setTimeout(() => setCopied(false), 1200);
-        })
-      }
-    >
-      <Icon name={copied ? "check" : "copy"} size={14} /> {copied ? "Copied" : label}
-    </button>
   );
 }
 

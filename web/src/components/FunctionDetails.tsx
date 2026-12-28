@@ -1,8 +1,10 @@
-import type { CalledNode, Confidence, Details, GraphNode } from "../api";
+import type { CalledNode, Confidence, Details, GraphNode, Params } from "../api";
 import { count, ecosystemOf } from "../format";
 import { confidences } from "../graph/confidence";
 import { nameInId, splitName } from "../graph/names";
-import { CopyButton, Rows } from "./DetailsPanel";
+import { AskActions } from "./AskActions";
+import { CopyButton } from "./CopyButton";
+import { Rows } from "./DetailsPanel";
 import { Icon } from "./Icon";
 import { NodeMark, languageLabel, Name } from "./Swatch";
 
@@ -13,12 +15,13 @@ type Props = {
   onNavigate: (id: string) => void;
   onFocus: (id: string) => void;
   onExpand: (id: string) => void;
+  onAsk: (question: string, params: Params) => void;
   onClose: () => void;
 };
 
 const kindNames = { function: "Function", method: "Method", constructor: "Constructor", module: "Top-level code" };
 
-export function FunctionDetails({ node, details, focused, onNavigate, onFocus, onExpand, onClose }: Props) {
+export function FunctionDetails({ node, details, focused, onNavigate, onFocus, onExpand, onAsk, onClose }: Props) {
   const location = `${node.path}:${node.startLine}`;
   const lines = node.endLine! > node.startLine! ? `${node.startLine}–${node.endLine}` : node.startLine;
   const callers = details?.totalCallers ?? node.inDegree;
@@ -91,6 +94,7 @@ export function FunctionDetails({ node, details, focused, onNavigate, onFocus, o
         </button>
         <CopyButton text={location} label="Copy line" />
       </div>
+      <AskActions node={node} onAsk={onAsk} />
       <button className="link details-folder" onClick={() => onNavigate(`file:${node.path}`)}>
         Show in Files view
       </button>

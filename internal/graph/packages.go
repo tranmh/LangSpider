@@ -62,13 +62,7 @@ func packageNodes(ctx context.Context, c *Client, where string, params map[strin
 	}
 	nodes := make([]Node, 0, len(records))
 	for _, rec := range records {
-		name, language := get[string](rec, "name"), get[string](rec, "language")
-		nodes = append(nodes, Node{
-			ID: packageNodeID(language, name), Label: name, Kind: kindPackage, Language: language,
-			LOC: int(get[int64](rec, "loc")), Files: int(get[int64](rec, "files")),
-			InDegree: int(get[int64](rec, "inDegree")), OutDegree: int(get[int64](rec, "outDegree")),
-			External: get[string](rec, "kind") == "external", Builtin: get[bool](rec, "builtin"), Version: get[string](rec, "version"),
-		})
+		nodes = append(nodes, packageNode(rec))
 	}
 	return nodes, nil
 }

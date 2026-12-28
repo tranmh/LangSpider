@@ -1,10 +1,12 @@
 import { useState } from "react";
-import type { DeclaredDependency, Details, FileCount, Graph, GraphEdge, GraphNode, Stats } from "../api";
+import type { DeclaredDependency, Details, FileCount, Graph, GraphEdge, GraphNode, Params, Stats } from "../api";
 import { count, plural } from "../format";
 import { fullName, splitName } from "../graph/names";
 import type { Async } from "../hooks";
 import type { CallScope } from "../viewState";
-import { CopyButton, Rows } from "./DetailsPanel";
+import { AskActions } from "./AskActions";
+import { CopyButton } from "./CopyButton";
+import { Rows } from "./DetailsPanel";
 import { Icon } from "./Icon";
 import { languageLabel, Name, NodeMark, Path } from "./Swatch";
 
@@ -16,10 +18,11 @@ type Props = {
   onNavigate: (id: string) => void;
   onExpand: (id: string) => void;
   onCalls: (scope: CallScope) => void;
+  onAsk: (question: string, params: Params) => void;
   onClose: () => void;
 };
 
-export function PackageDetails({ node, neighbors, details, declared, onNavigate, onExpand, onCalls, onClose }: Props) {
+export function PackageDetails({ node, neighbors, details, declared, onNavigate, onExpand, onCalls, onAsk, onClose }: Props) {
   const data = neighbors.data?.nodes[0]?.id === node.id ? neighbors.data : undefined;
   const byId = new Map(data?.nodes.map((n) => [n.id, n]));
   const links = (end: "source" | "target", other: "source" | "target") =>
@@ -81,6 +84,7 @@ export function PackageDetails({ node, neighbors, details, declared, onNavigate,
         </button>
         <CopyButton text={node.label} label="Copy name" />
       </div>
+      <AskActions node={node} onAsk={onAsk} />
       {!node.external && (
         <button className="link details-folder" onClick={() => onCalls({ package: node.id.slice("package:".length) })}>
           Open call graph of this package

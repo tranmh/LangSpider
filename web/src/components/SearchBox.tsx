@@ -16,11 +16,14 @@ type Props = {
   nodes: GraphNode[];
   /** The repo to search on the server, instead of the nodes. */
   remote: string | undefined;
-  onPick: (id: string) => void;
+  /** Of a field in a form: its id and the name that it holds. The search of the page has none. */
+  field?: { id: string; text: string };
+  onPick: (id: string, node: GraphNode) => void;
 };
 
-export function SearchBox({ noun, nodes, remote, onPick }: Props) {
-  const [query, setQuery] = useState("");
+export function SearchBox({ noun, nodes, remote, field, onPick }: Props) {
+  const [query, setQuery] = useState(field?.text ?? "");
+  const id = field?.id ?? "search";
   const [open, setOpen] = useState(false);
   const [active, setActive] = useState(0);
   const input = useRef<HTMLInputElement>(null);
@@ -38,6 +41,7 @@ export function SearchBox({ noun, nodes, remote, onPick }: Props) {
   const results = remote ? (found.data ?? NONE) : local;
 
   useEffect(() => {
+    if (field) return;
     const onKey = (e: globalThis.KeyboardEvent) => {
       const target = e.target as HTMLElement;
       if (e.key !== "/" || e.ctrlKey || e.metaKey || target.matches("input, textarea, [contenteditable]")) return;
@@ -50,39 +54,48 @@ export function SearchBox({ noun, nodes, remote, onPick }: Props) {
     return () => document.removeEventListener("keydown", onKey);
   }, []);
 
+  const showResults = open && text !== "" && text !== field?.text;
+
   function pick(node: GraphNode | undefined) {
     if (!node) return;
     setOpen(false);
-    input.current?.blur();
-    onPick(node.id);
+    if (field) setQuery(fullName(node));
+    else input.current?.blur();
+    onPick(node.id, node);
   }
 
   function onKeyDown(e: KeyboardEvent) {
     const last = Math.min(results.length, MAX_RESULTS) - 1;
     if (e.key === "ArrowDown") setActive(Math.min(active + 1, last));
     else if (e.key === "ArrowUp") setActive(Math.max(active - 1, 0));
-    else if (e.key === "Enter") pick(results[active]);
+    else if (e.key === "Enter" && showResults) pick(results[active]);
     else return;
     e.preventDefault();
   }
 
-  const showResults = open && text !== "";
+  // In the drawer the menu has to open upwards and out of a scrolling box.
+  const box = field && showResults ? input.current?.getBoundingClientRect() : undefined;
   return (
-    <div className="search">
+    <div className={field ? "search search-field" : "search"}>
       <Icon name="search" size={14} />
       <input
+        id={field?.id}
         ref={input}
         type="text"
         role="combobox"
-        aria-label={`Search ${noun}s`}
+        aria-label={field ? undefined : `Search ${noun}s`}
         aria-expanded={showResults}
-        aria-controls="search-results"
-        aria-activedescendant={showResults && results.length ? `search-${active}` : undefined}
-        placeholder={`Search ${noun}s`}
+        aria-controls={`${id}-results`}
+        aria-activedescendant={showResults && results.length ? `${id}-${active}` : undefined}
+        placeholder={field ? `Find a ${noun}` : `Search ${noun}s`}
         value={query}
         spellCheck={false}
         autoComplete="off"
-        onFocus={() => setOpen(true)}
+        onFocus={(e) => {
+          setOpen(true);
+          if (field) e.target.select();
+        }}
+        onBlur={() => field && setQuery(field.text)}
         onChange={(e) => {
           setQuery(e.target.value);
           setActive(0);
@@ -90,20 +103,21 @@ export function SearchBox({ noun, nodes, remote, onPick }: Props) {
         }}
         onKeyDown={onKeyDown}
       />
-      <kbd>/</kbd>
+      {!field && <kbd>/</kbd>}
       {showResults && (
         <Popover
           className="menu search-menu"
+          style={box && { position: "fixed", left: box.left, top: "auto", bottom: window.innerHeight - box.top + 6 }}
           onClose={() => {
             setOpen(false);
-            input.current?.blur();
+            if (!field) input.current?.blur();
           }}
         >
-          <ul id="search-results" role="listbox">
+          <ul id={`${id}-results`} role="listbox">
             {results.slice(0, MAX_RESULTS).map((n, i) => (
               <li
                 key={n.id}
-                id={`search-${i}`}
+                id={`${id}-${i}`}
                 role="option"
                 aria-selected={i === active}
                 onPointerMove={() => setActive(i)}

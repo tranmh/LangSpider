@@ -126,6 +126,64 @@ export type Details = {
   subtypes?: GraphNode[];
 };
 
+/** A question of the catalogue. The values of a parameter of type "node" are node ids. */
+export type Question = { id: string; title: string; description: string; group: string; views: GraphName[]; params: Param[] };
+
+export type GraphName = "files" | "packages" | "calls";
+export type ParamValue = string | number | boolean;
+export type Params = Record<string, ParamValue>;
+
+export type Param = {
+  name: string;
+  label: string;
+  type: "node" | "int" | "enum" | "bool";
+  default?: ParamValue; // missing for nodes
+  options?: { value: string; label: string }[];
+  min: number;
+  max?: number;
+  zero?: string; // what an int of 0 means
+  views?: GraphName[]; // where it applies; everywhere if missing
+};
+
+/** How to draw the graph of an answer. */
+export type Highlight = {
+  groups: string[] | null; // labels
+  ordered: boolean; // the groups after the first are steps of a scale
+  groupOf: Record<string, number> | null; // by node id
+  path: string[] | null; // ids of edges to emphasise
+  root?: string;
+  chain?: string[]; // node ids to lay out one after the other
+};
+
+export type Chart = { title: string; ordered: boolean; axis: string; unit: string; bars: { label: string; value: number }[] };
+
+export type Answer = {
+  summary: string;
+  columns: string[];
+  rows: Cell[][];
+  totalRows: number;
+  charts: Chart[];
+  graph: Graph | null;
+  highlight: Highlight;
+  cypher: string;
+  ms: number;
+};
+
+export type CypherResult = {
+  columns: string[];
+  rows: Cell[][];
+  graph: Graph;
+  stats: { rows: number; truncated: boolean; ms: number };
+};
+
+export type NodeCell = { _node: string; labels: string[]; props: Record<string, Cell> };
+export type RelationshipCell = { _rel: string; props: Record<string, Cell>; reversed?: boolean };
+export type PathCell = { _path: (NodeCell | RelationshipCell)[] };
+export type Cell = string | number | boolean | null | NodeCell | RelationshipCell | PathCell | Cell[] | { [key: string]: Cell };
+
+type SchemaEntry = { name: string; properties: { name: string; type: string }[] };
+export type Schema = { nodes: SchemaEntry[]; relationships: (SchemaEntry & { patterns: [from: string, to: string][] })[] };
+
 export type Health = {
   status: "ok" | "degraded";
   neo4j: { connected: boolean; error?: string };
@@ -202,15 +260,19 @@ export type Direction = "in" | "out" | "both";
 
 type NeighborQuery = { depth?: number; direction?: Direction; limit: number; confidence?: Confidence };
 
+const post = <T>(path: string, body: unknown, signal?: AbortSignal) =>
+  request<T>(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), signal });
+
 export const api = {
+  questions: async () => (await request<{ questions: Question[] }>("/api/queries")).questions,
+  ask: (id: string, repo: string, params: Params, signal?: AbortSignal) =>
+    post<Answer>(`/api/queries/${encodeURIComponent(id)}`, { repo, params }, signal),
+  cypher: (repo: string, query: string, signal?: AbortSignal) => post<CypherResult>("/api/cypher", { repo, query }, signal),
+  schema: () => request<Schema>("/api/cypher/schema"),
   health: () => request<Health>("/api/health"),
   repos: (signal?: AbortSignal) => request<Repo[]>("/api/repos", { signal }),
   addRepo: (source: string) =>
-    request<{ id: string }>("/api/repos", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ source }),
-    }),
+    post<{ id: string }>("/api/repos", { source }),
   deleteRepo: (id: string) => request<void>(repoPath(id), { method: "DELETE" }),
   eventsUrl: (id: string) => `${repoPath(id)}/events`,
   stats: (id: string, signal?: AbortSignal) => request<Stats>(`${repoPath(id)}/stats`, { signal }),

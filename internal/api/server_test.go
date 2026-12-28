@@ -7,10 +7,13 @@ import (
 	"strings"
 	"testing"
 	"testing/fstest"
+
+	"langspider/internal/graph"
 )
 
 type fakeDB struct {
 	GraphReader
+	QueryRunner
 	err error
 }
 
@@ -44,7 +47,7 @@ func TestHandler(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			rec := httptest.NewRecorder()
-			newHandler(tt.db, nil, tt.ui).ServeHTTP(rec, httptest.NewRequest("GET", tt.path, nil))
+			newHandler(tt.db, nil, tt.ui, graph.DefaultQueryLimits).ServeHTTP(rec, httptest.NewRequest("GET", tt.path, nil))
 			if got := strings.TrimSpace(rec.Body.String()); rec.Code != tt.code || got != tt.body {
 				t.Errorf("got %d %q, want %d %q", rec.Code, got, tt.code, tt.body)
 			}

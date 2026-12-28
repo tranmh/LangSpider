@@ -1,4 +1,4 @@
-import type { DirectoryStats, GraphNode, Stats } from "../api";
+import type { DirectoryStats, GraphNode, Highlight, Stats } from "../api";
 import { ecosystemName, ecosystemOf, languageName } from "../format";
 import type { ColorBy } from "../viewState";
 import type { LoadedGraph } from "./model";
@@ -14,9 +14,10 @@ export type Group = {
 };
 
 /** The shape of a node says what it is, so that its colour is free for the group. */
-export type Mark = "disc" | "ring" | "diamond" | "soft" | "square";
+export type Mark = "disc" | "ring" | "diamond" | "soft" | "square" | "triangle";
 
 export function markOf(n: GraphNode): Mark {
+  if (n.kind === "type") return "triangle";
   if (n.functionKind === "method") return "soft";
   if (n.functionKind === "module") return "square";
   return n.builtin || n.functionKind === "constructor" ? "diamond" : n.external ? "ring" : "disc";
@@ -47,6 +48,42 @@ export const languageSlots: Record<string, number> = {
 
 type Scheme = { groups: Omit<Group, "count">[]; groupOf: Grouping["groupOf"] };
 
+const SCALE_START = SLOTS; // the slots of a scale follow those of the categories
+const SCALE_STEPS = 6;
+
+/** The groups that an answer comes with, or else the kinds of its nodes, or their directories. */
+export function resultGrouping(graph: LoadedGraph, stats: Stats): Grouping {
+  const { highlight } = graph;
+  if (highlight?.groups?.length) return grouping(byHighlight(highlight), graph);
+  const kinds = new Set([...graph.nodes.values()].map((n) => n.kind));
+  if (kinds.size > 1) return grouping(byKind, graph);
+  return grouping(kinds.has("package") ? byNamespace(graph) : byFolder(stats, ""), graph);
+}
+
+function byHighlight({ groups, groupOf, ordered }: Highlight): Scheme {
+  const steps = groups!.length - 1;
+  const slotOf = (i: number) => {
+    if (!ordered) return i;
+    if (i === 0) return 1;
+    // The start and the end of the scale are the easiest to tell apart.
+    return SCALE_START + (steps === 1 ? 0 : Math.round(((i - 1) * (SCALE_STEPS - 1)) / (steps - 1)));
+  };
+  return {
+    groups: groups!.slice(0, ordered ? undefined : SLOTS).map((label, i) => ({ key: String(i), label, slot: slotOf(i) })),
+    groupOf: (n) => String(groupOf?.[n.id] ?? OTHER),
+  };
+}
+
+const byKind: Scheme = {
+  groups: [
+    { key: "file", label: "Files", slot: 0 },
+    { key: "package", label: "Packages", slot: 1 },
+    { key: "function", label: "Functions", slot: 2 },
+    { key: "type", label: "Types", slot: 3, mark: "triangle" },
+  ],
+  groupOf: (n) => n.kind,
+};
+
 export function computeGrouping(colorBy: ColorBy, graph: LoadedGraph, stats: Stats, folder: string): Grouping {
   const packages = graph.kind === "packages";
   const schemes: Record<ColorBy, () => Scheme> = {
@@ -57,7 +94,10 @@ export function computeGrouping(colorBy: ColorBy, graph: LoadedGraph, stats: Sta
     file: () => byLargest(graph, (n) => n.path, (n) => fileName(n.path)),
     type: () => byLargest(graph, (n) => n.type ?? "", (n) => nameInId(n.type!)),
   };
-  const scheme = schemes[colorBy]();
+  return grouping(schemes[colorBy](), graph);
+}
+
+function grouping(scheme: Scheme, graph: LoadedGraph): Grouping {
   const known = new Map(scheme.groups.map((g) => [g.key, g]));
   const groupOf = (n: GraphNode) => {
     const key = scheme.groupOf(n);

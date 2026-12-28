@@ -12,6 +12,7 @@ type Props = {
   stats: Stats | undefined;
   view: ViewState;
   total: number | undefined; // nodes that match the filters
+  result: boolean; // the canvas shows an answer instead of the view
   legend: ReactNode;
   onChange: (changes: Partial<ViewState>) => void;
 };
@@ -51,10 +52,28 @@ const sizeOptions: Record<ViewName, [SizeBy, string][]> = {
   ],
 };
 
-export function FilterRail({ stats, view, total, legend, onChange }: Props) {
+export function FilterRail({ stats, view, total, result, legend, onChange }: Props) {
   const packages = view.view === "packages";
   const calls = view.view === "calls";
   const colors = colorOptions(view.view);
+  if (result) {
+    return (
+      <aside className="rail" aria-label="Legend">
+        <Section title="Result">{legend}</Section>
+        <Section title="Size by">
+          <Select
+            label="Size by"
+            options={sizeOptions[view.view].filter(([size]) => size !== "files")}
+            value={view.sizeBy === "files" ? "degree" : view.sizeBy}
+            onChange={(sizeBy) => onChange({ sizeBy })}
+          />
+        </Section>
+        <div className="rail-section rail-grow">
+          <p className="hint">The filters of the view do not apply to results.</p>
+        </div>
+      </aside>
+    );
+  }
   return (
     <aside className="rail" aria-label="Filters">
       <Section title="Colour by">

@@ -10,6 +10,8 @@ import (
 	"net/http"
 	"strings"
 	"time"
+
+	"langspider/internal/graph"
 )
 
 // dist holds the built frontend. Only .gitkeep is committed, so the Go build
@@ -27,18 +29,28 @@ type Pinger interface {
 type DB interface {
 	Pinger
 	GraphReader
+	QueryRunner
+}
+
+// Options configure the handler.
+type Options struct {
+	Addr string // that the server listens on
+	// AllowedHosts are names in addition to those that follow from Addr under
+	// which the server may be addressed.
+	AllowedHosts []string
+	QueryLimits  graph.QueryLimits // of the Cypher console
 }
 
 // NewHandler returns the handler for the API and the UI.
-func NewHandler(db DB, ing Ingester) http.Handler {
+func NewHandler(db DB, ing Ingester, options Options) http.Handler {
 	ui, err := fs.Sub(dist, "dist")
 	if err != nil {
 		panic(err) // the path is a compile-time constant
 	}
-	return newHandler(db, ing, ui)
+	return checkHost(options, newHandler(db, ing, ui, options.QueryLimits))
 }
 
-func newHandler(db DB, ing Ingester, ui fs.FS) http.Handler {
+func newHandler(db DB, ing Ingester, ui fs.FS, limits graph.QueryLimits) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/health", handleHealth(db))
 	mux.HandleFunc("GET /api/repos", handleListRepos(db))
@@ -50,6 +62,10 @@ func newHandler(db DB, ing Ingester, ui fs.FS) http.Handler {
 	mux.HandleFunc("GET /api/repos/{id}/details", handleDetails(db))
 	mux.HandleFunc("GET /api/repos/{id}/search", handleSearch(db))
 	mux.HandleFunc("GET /api/repos/{id}/stats", handleStats(db))
+	mux.HandleFunc("GET /api/queries", handleCatalogue)
+	mux.HandleFunc("POST /api/queries/{id}", handleQuestion(db))
+	mux.HandleFunc("POST /api/cypher", handleCypher(db, limits))
+	mux.HandleFunc("GET /api/cypher/schema", handleSchema(db))
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "not found")
 	})

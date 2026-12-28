@@ -17,6 +17,7 @@ import (
 )
 
 type fakeGraph struct {
+	QueryRunner
 	repo   string
 	filter graph.FileFilter
 	pkgs   graph.PackageFilter
@@ -180,7 +181,7 @@ func TestRepoRoutes(t *testing.T) {
 			`"functions":4,"types":2,"callEdges":{"exact":3,"import":2,"name":1},"callSites":{"exact":5,"import":4,"name":3,"external":2,"unresolved":1}}`},
 		{"GET", "/api/repos/missing/stats", "", 404, `{"error":"repo not found"}`},
 	}
-	h := newHandler(&fakeGraph{}, fakeIngester{}, fstest.MapFS{})
+	h := newHandler(&fakeGraph{}, fakeIngester{}, fstest.MapFS{}, graph.DefaultQueryLimits)
 	for _, tt := range tests {
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, httptest.NewRequest(tt.method, tt.path, strings.NewReader(tt.body)))
@@ -198,7 +199,7 @@ func TestGraphFilter(t *testing.T) {
 		"?lang=go,python": {Languages: []string{"go", "python"}, Limit: 2000},
 	} {
 		db := &fakeGraph{}
-		newHandler(db, nil, fstest.MapFS{}).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", "/api/repos/r/graph"+query, nil))
+		newHandler(db, nil, fstest.MapFS{}, graph.DefaultQueryLimits).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", "/api/repos/r/graph"+query, nil))
 		if db.repo != "r" || !reflect.DeepEqual(db.filter, want) {
 			t.Errorf("%q: got %q %+v, want %+v", query, db.repo, db.filter, want)
 		}
@@ -213,7 +214,7 @@ func TestPackageFilter(t *testing.T) {
 		"&limit=3&pathPrefix=ignored":   {External: true, Limit: 3},
 	} {
 		db := &fakeGraph{}
-		newHandler(db, nil, fstest.MapFS{}).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", "/api/repos/r/graph?view=packages"+query, nil))
+		newHandler(db, nil, fstest.MapFS{}, graph.DefaultQueryLimits).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", "/api/repos/r/graph?view=packages"+query, nil))
 		if db.repo != "r" || !reflect.DeepEqual(db.pkgs, want) {
 			t.Errorf("%q: got %q %+v, want %+v", query, db.repo, db.pkgs, want)
 		}
@@ -229,7 +230,7 @@ func TestNeighborParams(t *testing.T) {
 		"node=function:a.go%23f@1:1&depth=5&minConfidence=name": {Node: "function:a.go#f@1:1", Depth: 5, Direction: graph.Both, Limit: 2000, MinConfidence: "name"},
 	} {
 		db := &fakeGraph{}
-		newHandler(db, nil, fstest.MapFS{}).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", "/api/repos/r/neighbors?"+query, nil))
+		newHandler(db, nil, fstest.MapFS{}, graph.DefaultQueryLimits).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", "/api/repos/r/neighbors?"+query, nil))
 		if db.repo != "r" || db.hood != want {
 			t.Errorf("%q: got %q %+v, want %+v", query, db.repo, db.hood, want)
 		}
@@ -244,7 +245,7 @@ func TestCallFilter(t *testing.T) {
 		"&package=a:b&minConfidence=name":                                    {Package: "a:b", MinConfidence: "name", Limit: 2000},
 	} {
 		db := &fakeGraph{}
-		newHandler(db, nil, fstest.MapFS{}).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", "/api/repos/r/graph?view=calls"+query, nil))
+		newHandler(db, nil, fstest.MapFS{}, graph.DefaultQueryLimits).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", "/api/repos/r/graph?view=calls"+query, nil))
 		if db.repo != "r" || !reflect.DeepEqual(db.calls, want) {
 			t.Errorf("%q: got %q %+v, want %+v", query, db.repo, db.calls, want)
 		}
@@ -258,7 +259,7 @@ func TestSearchParams(t *testing.T) {
 		"q=x&kind=package&limit=3":    "package x 3",
 	} {
 		db := &fakeGraph{}
-		newHandler(db, nil, fstest.MapFS{}).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", "/api/repos/r/search?"+query, nil))
+		newHandler(db, nil, fstest.MapFS{}, graph.DefaultQueryLimits).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", "/api/repos/r/search?"+query, nil))
 		if db.search != want {
 			t.Errorf("%q: got %q, want %q", query, db.search, want)
 		}
@@ -269,7 +270,7 @@ func TestCrossOriginRejected(t *testing.T) {
 	req := httptest.NewRequest("POST", "/api/repos", strings.NewReader(`{"source":"/x"}`))
 	req.Header.Set("Origin", "https://evil.example")
 	rec := httptest.NewRecorder()
-	newHandler(&fakeGraph{}, fakeIngester{}, fstest.MapFS{}).ServeHTTP(rec, req)
+	newHandler(&fakeGraph{}, fakeIngester{}, fstest.MapFS{}, graph.DefaultQueryLimits).ServeHTTP(rec, req)
 	if rec.Code != 403 {
 		t.Errorf("got %d, want 403", rec.Code)
 	}
@@ -281,7 +282,7 @@ func TestEvents(t *testing.T) {
 	states <- ingest.Event{Phase: ingest.PhaseClone}
 	states <- ingest.Event{Phase: ingest.PhaseParse, Done: 1, Total: 2}
 	states <- ingest.Event{Phase: ingest.PhaseError, Error: "boom"}
-	srv := httptest.NewServer(newHandler(&fakeGraph{}, fakeIngester{states}, fstest.MapFS{}))
+	srv := httptest.NewServer(newHandler(&fakeGraph{}, fakeIngester{states}, fstest.MapFS{}, graph.DefaultQueryLimits))
 	defer srv.Close()
 	client := srv.Client()
 	client.Timeout = 5 * time.Second

@@ -193,13 +193,7 @@ func fileNodes(ctx context.Context, c *Client, where string, params map[string]a
 	}
 	nodes := make([]Node, 0, len(records))
 	for _, rec := range records {
-		path := get[string](rec, "path")
-		nodes = append(nodes, Node{
-			ID: fileNodeID(path), Label: pathpkg.Base(path), Kind: kindFile,
-			Language: get[string](rec, "language"), Path: path, LOC: int(get[int64](rec, "loc")),
-			InDegree: int(get[int64](rec, "inDegree")), OutDegree: int(get[int64](rec, "outDegree")),
-			Package: get[string](rec, "package"),
-		})
+		nodes = append(nodes, fileNode(rec))
 	}
 	return nodes, nil
 }

@@ -1,7 +1,7 @@
-import { useEffect, useRef, type ReactNode } from "react";
+import { useEffect, useRef, type CSSProperties, type ReactNode } from "react";
 
 /** Calls onClose on Escape and on clicks outside of its parent, which holds the control that opens it. */
-export function Popover({ className, onClose, children }: { className: string; onClose: () => void; children: ReactNode }) {
+export function Popover({ className, style, onClose, children }: { className: string; style?: CSSProperties; onClose: () => void; children: ReactNode }) {
   const ref = useRef<HTMLDivElement>(null);
   const close = useRef(onClose);
   close.current = onClose;
@@ -22,7 +22,7 @@ export function Popover({ className, onClose, children }: { className: string; o
     };
   }, []);
   return (
-    <div className={className} ref={ref}>
+    <div className={className} style={style} ref={ref}>
       {children}
     </div>
   );

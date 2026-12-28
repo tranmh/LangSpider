@@ -19,7 +19,7 @@ export type GraphColors = {
   label: string;
   edge: string;
   other: string;
-  series: string[];
+  series: string[]; // eight categories, then the steps of a scale
 };
 
 /** Resolves the CSS variables that WebGL needs as values. */
@@ -34,6 +34,6 @@ export function readGraphColors(): GraphColors {
     label: get("--graph-label"),
     edge: get("--graph-edge"),
     other: get("--series-other"),
-    series: [1, 2, 3, 4, 5, 6, 7, 8].map((i) => get(`--series-${i}`)),
+    series: Array.from({ length: 14 }, (_, i) => i + 1).map((i) => get(`--series-${i}`)),
   };
 }

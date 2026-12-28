@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { count, plural } from "../format";
 import type { Grouping } from "../graph/grouping";
-import type { LoadedGraph } from "../graph/model";
+import { isFixed, type LoadedGraph } from "../graph/model";
 import { Scene, type Hover } from "../graph/scene";
 import { readGraphColors, type Theme } from "../theme";
 import type { SizeBy } from "../viewState";
@@ -62,7 +62,9 @@ export function GraphCanvas(props: Props) {
         ref={container}
         role="img"
         aria-label={
-          graph.kind === "calls"
+          graph.kind === "result"
+            ? `Result of ${plural(graph.nodes.size, "node")} and ${plural(graph.edges.size, "link")}. The panel below lists it as a table.`
+            : graph.kind === "calls"
             ? `Call graph of ${plural(graph.nodes.size, "function")} and ${plural(graph.edges.size, "call")}. The side panel lists the callers and callees of the selected function.`
             : graph.kind === "packages"
               ? `Dependency graph of ${plural(graph.nodes.size, "package")} with ${plural(graph.edges.size, "dependency", "dependencies")}. The search box and the side panel list the same packages.`
@@ -79,7 +81,7 @@ export function GraphCanvas(props: Props) {
         <button onClick={() => scene?.fit()} aria-label="Fit to view" title="Fit to view">
           <Icon name="fit" />
         </button>
-        {!graph.root && (
+        {!isFixed(graph) && (
           <button
             onClick={() => scene?.toggleLayout()}
             aria-label={running ? "Pause layout" : "Resume layout"}
@@ -110,6 +112,10 @@ function Tooltip({ hover: { node, x, y } }: { hover: Hover }) {
             <strong>{count(node.loc)}</strong> <span className="muted">{languageLabel(node)}</span>
           </p>
         </>
+      ) : node.kind === "type" ? (
+        <p>
+          {node.typeKind} <strong>{node.path}</strong> <span className="muted">{languageLabel(node)}</span>
+        </p>
       ) : node.kind === "package" ? (
         <p>
           used by <strong>{count(node.inDegree)}</strong>{" "}

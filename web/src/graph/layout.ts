@@ -55,7 +55,7 @@ export function layeredPositions(g: LoadedGraph, root: string): Map<string, Poin
   let sides = [
     { links: callees, step: 1, front: [root] },
     { links: callers, step: -1, front: [root] },
-  ];
+  ].filter((s) => !g.side || (g.side === "out") === s.step > 0);
   for (let distance = 1; sides.length > 0; distance++) {
     for (const side of sides) {
       const next = side.front.flatMap((id) => side.links.get(id) ?? []).filter((id) => !level.has(id));
@@ -119,6 +119,18 @@ export function layeredPositions(g: LoadedGraph, root: string): Map<string, Poin
   return positions;
 }
 
+/** One node after the other, down one column and up the next, so that no edge crosses a label. */
+export function chainPositions(chain: string[]): Map<string, Point> {
+  const step = 2 * ROW_HEIGHT;
+  const rows = Math.max(6, Math.ceil(Math.sqrt((chain.length * COLUMN_WIDTH * 1.3) / (step * 1.6))));
+  return new Map(
+    chain.map((id, i) => {
+      const [column, row] = [Math.floor(i / rows), i % rows];
+      return [id, { x: column * COLUMN_WIDTH * 1.3, y: -step * (column % 2 ? rows - 1 - row : row) }];
+    }),
+  );
+}
+
 export function boundingBox(points: Iterable<Point>) {
   const box = { x1: Infinity, x2: -Infinity, y1: Infinity, y2: -Infinity };
   for (const p of points) {
@@ -142,14 +154,15 @@ export function positionsAround(center: Point, ids: string[], spacing: number): 
 
 /**
  * Files without any import say nothing in a force layout except clutter, so
- * they are parked in rows below the graph, grouped by path.
+ * they are parked in rows below the graph, grouped by path. Few columns leave room
+ * for large marks and their labels.
  */
-export function shelfPositions(isolated: GraphNode[], positions: Map<string, Point>): void {
+export function shelfPositions(isolated: GraphNode[], positions: Map<string, Point>, minColumns = 24): void {
   if (isolated.length === 0) return;
   const { x1, x2, y1 } = positions.size > 0 ? boundingBox(positions.values()) : { x1: 0, x2: 100, y1: 0 };
   const n = isolated.length;
   const total = positions.size + n;
-  const columns = positions.size === 0 ? Math.ceil(Math.sqrt(n * 1.6)) : Math.max(24, Math.ceil(Math.sqrt(total) * 1.6));
+  const columns = positions.size === 0 ? Math.ceil(Math.sqrt(n * 1.6)) : Math.max(minColumns, Math.ceil(Math.sqrt(total) * 1.6));
   const step = (x2 - x1) / columns;
   const width = Math.min(n, columns) - 1;
   isolated.forEach((node, i) => {
@@ -186,6 +199,7 @@ function settingsFor(order: number, gravity: number): ForceAtlas2Settings {
  */
 export class ForceLayout {
   private worker?: FA2Worker;
+  private frame = 0;
 
   constructor(
     private readonly onMove: (positions: Map<string, Point>, settled: boolean) => void,
@@ -215,14 +229,13 @@ export class ForceLayout {
     let iterations = 0;
     let calm = 0;
     let previous: Float64Array | undefined;
-    let frame = 0;
     const publish = (settled: boolean) => {
-      frame = 0;
+      this.frame = 0;
       this.onMove(new Map(graph.mapNodes((id, attr) => [id, { x: attr.x, y: attr.y }])), settled);
     };
     graph.on("eachNodeAttributesUpdated", () => {
       iterations++;
-      frame ||= requestAnimationFrame(() => publish(false));
+      this.frame ||= requestAnimationFrame(() => publish(false));
       if (iterations % 10 === 0) {
         const current = new Float64Array(graph.order * 2);
         let i = 0;
@@ -234,7 +247,7 @@ export class ForceLayout {
         previous = current;
       }
       if (iterations >= maxIterations || (iterations > 200 && calm >= 3) || performance.now() > deadline) {
-        cancelAnimationFrame(frame);
+        cancelAnimationFrame(this.frame);
         publish(true);
         // The worker's own handler still needs its state until it returns.
         queueMicrotask(() => this.worker === worker && this.stop());
@@ -248,6 +261,9 @@ export class ForceLayout {
   stop() {
     if (!this.worker) return;
     this.worker.kill();
+    // By then another graph may be on the canvas.
+    cancelAnimationFrame(this.frame);
+    this.frame = 0;
     this.worker = undefined;
     this.onRunning(false);
   }

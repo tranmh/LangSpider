@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { api, type GraphNode, type GraphQuery, type Repo } from "./api";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { api, type GraphNode, type GraphQuery, type Params, type Repo } from "./api";
 import { AddRepoDialog } from "./components/AddRepoDialog";
 import { FileDetails, RepoDetails } from "./components/DetailsPanel";
 import { Dialog } from "./components/Dialog";
@@ -12,13 +12,21 @@ import { Legend } from "./components/Legend";
 import { PackageDetails } from "./components/PackageDetails";
 import { ScopeBar } from "./components/ScopeBar";
 import { TopBar } from "./components/TopBar";
+import { TypeDetails } from "./components/TypeDetails";
 import { count, plural } from "./format";
-import { computeGrouping } from "./graph/grouping";
-import { expandGraph, loadedGraph, type LoadedGraph } from "./graph/model";
+import { computeGrouping, resultGrouping } from "./graph/grouping";
+import { expandGraph, loadedGraph, resultGraph, type LoadedGraph } from "./graph/model";
 import { nameInId } from "./graph/names";
 import { toApiError, useAsync, useIngest } from "./hooks";
+import { isComplete, startParams } from "./questions";
 import { useTheme } from "./theme";
-import { callFocus, callScope, coloringOf, LIMITS, openRepo, openView, useViewState, type CallScope } from "./viewState";
+import { callFocus, callScope, coloringOf, LIMITS, openRepo, openView, useViewState, type CallScope, type ViewState } from "./viewState";
+
+// The drawer starts closed, and the editor is large.
+const QuestionsPanel = lazy(() => import("./components/QuestionsPanel").then((m) => ({ default: m.QuestionsPanel })));
+const CypherPanel = lazy(() => import("./components/CypherPanel").then((m) => ({ default: m.CypherPanel })));
+
+const viewTitles = { files: "Files", packages: "Packages", calls: "Calls" };
 
 const LAST_REPO = "langspider.repo";
 const EXPAND_LIMIT = 150; // nodes added at once
@@ -76,17 +84,63 @@ export function App() {
   } else if (shown && repos.data && !repos.data.some((r) => r.id === shown.repo.id)) {
     setShown(undefined); // deleted
   }
-  const graph = shown?.graph;
+  const base = shown?.graph; // of the view
   const loading = repos.loading || fetched.loading || stats.loading;
+
+  // Questions. The answer is for the question in the URL.
+  const wantsQuestions = view.panel === "questions" || view.question !== "";
+  const questions = useAsync(wantsQuestions ? api.questions : null, [wantsQuestions, version]);
+  const question = questions.data?.find((q) => q.id === view.question);
+  const [asked, setAsked] = useState(0); // to ask the same again
+  const questionKey = `${repoKey} ${view.question} ${JSON.stringify(view.params)}`;
+  const answering =
+    repo && question && (view.panel === "questions" || view.show) && isComplete(question, view.params) ? `${questionKey} ${asked}` : "";
+  const answered = useAsync(
+    answering && repo && question
+      ? async (signal) => ({ key: questionKey, id: question.id, repo: repo.id, data: await api.ask(question.id, repo.id, view.params, signal) })
+      : null,
+    [answering],
+  );
+  const current = answered.data?.id === view.question && answered.data.repo === view.repo ? answered.data : undefined;
+  const answer = { ...answered, data: current?.data };
+
+  // Results on the canvas, in place of the view
+  const [queried, setQueried] = useState<LoadedGraph>(); // by the Cypher console
+  const answerGraph = useMemo(() => {
+    if (!current?.data.graph) return undefined;
+    const side = current.id === "dependents" ? "in" : current.id === "dependencies" || current.id === "shortest-path" ? "out" : undefined;
+    return resultGraph(current.repo, `result ${current.key}`, current.data.graph, current.data.highlight, side);
+  }, [answered.data]);
+  const plainResult = queried?.repo === view.repo ? queried : view.show ? answerGraph : undefined;
+  const [expandedResult, setExpandedResult] = useState<LoadedGraph>();
+  const result = shown?.repo.id !== plainResult?.repo ? undefined : expandedResult?.key === plainResult?.key ? expandedResult : plainResult;
+  const graph = result ?? base;
+  const showingResult = result !== undefined || view.show;
+
+  /** Changes the view, which takes the place of a result. */
+  const open = (changes: Partial<ViewState>) => {
+    setQueried(undefined);
+    patch({ show: false, ...changes });
+  };
+  const showAnswer = (show: boolean) => {
+    setQueried(undefined);
+    patch({ show, node: "" });
+  };
+  const ask = (id: string, params: Params) => {
+    setQueried(undefined);
+    patch({ panel: "questions", question: id, params: confidence !== "import" && params.on === "calls" ? { ...params, confidence } : params, show: true });
+  };
+  const queries = useRef(0); // shown so far
+  const [opened, setOpened] = useState<{ query: string }>(); // in the console
 
   const coloring = coloringOf(view);
   const grouping = useMemo(
-    () => shown && computeGrouping(coloring, shown.graph, shown.stats, shown.folder),
-    [shown, coloring],
+    () => shown && (result ? resultGrouping(result, shown.stats) : computeGrouping(coloring, shown.graph, shown.stats, shown.folder)),
+    [shown, coloring, result],
   );
   const hasTypeOnly = useMemo(() => [...(graph?.edges.values() ?? [])].some((e) => e.typeOnly), [graph]);
   const [legendGroup, setLegendGroup] = useState("");
-  const nodes = useMemo(() => [...(graph?.nodes.values() ?? [])], [graph]);
+  const nodes = useMemo(() => [...(base?.nodes.values() ?? [])], [base]);
 
   // Selection
 
@@ -100,7 +154,7 @@ export function App() {
 
   const selected = graph && view.repo === graph.repo ? graph.nodes.get(view.node) : undefined;
   const neighbors = useAsync(
-    selected && selected.kind !== "function" && graph
+    selected && (selected.kind === "file" || selected.kind === "package") && graph
       ? (signal) => api.neighbors(graph.repo, selected.id, { limit: NEIGHBOR_LIMIT }, signal)
       : null,
     [graph?.repo, selected?.id, version],
@@ -113,42 +167,54 @@ export function App() {
   );
   const selectedDetails = details.data?.node.id === selected?.id ? details.data : undefined;
 
-  /** Selects a node and centres it, adding it to the canvas or changing the view if needed. */
+  /**
+   * Selects a node and centres it. If it is not in the result on the canvas, that
+   * makes way for the view, which changes or gets the node if needed.
+   */
   async function navigate(id: string) {
-    if (!graph) return;
+    if (result?.nodes.has(id)) {
+      patch({ node: id });
+      setFlight({ node: id });
+      return;
+    }
+    if (!base || id.startsWith("type:")) {
+      if (base) setNotice("Types are only shown in results");
+      return;
+    }
     const kind = id.startsWith("package:") ? "packages" : id.startsWith("function:") ? "calls" : "files";
-    if (kind !== graph.kind) {
+    if (kind !== base.kind) {
       if (kind === "calls") {
-        patch({ ...openView(view, kind), ...callFocus(id) });
+        open({ ...openView(view, kind), ...callFocus(id) });
         return;
       }
       linked.current = id;
-      patch({ ...openView(view, kind), node: id });
+      open({ ...openView(view, kind), node: id });
       return;
     }
-    if (!graph.nodes.has(id)) {
+    if (!base.nodes.has(id)) {
       try {
-        const around = await api.neighbors(graph.repo, id, { limit: NEIGHBOR_LIMIT, confidence });
+        const around = await api.neighbors(base.repo, id, { limit: NEIGHBOR_LIMIT, confidence });
         // Place it next to where the user came from, or to any neighbour.
-        const known = around.nodes.filter((n) => graph.nodes.has(n.id));
+        const known = around.nodes.filter((n) => base.nodes.has(n.id));
         const origin = known.find((n) => n.id === selected?.id) ?? known[0];
-        setExpanded(expandGraph(graph, origin?.id ?? selected?.id ?? "", around.nodes.slice(0, 1), around.edges));
+        setExpanded(expandGraph(base, origin?.id ?? selected?.id ?? "", around.nodes.slice(0, 1), around.edges));
       } catch (err) {
         patch({ node: "" });
         setNotice(toApiError(err).message);
         return;
       }
     }
-    patch({ node: id });
+    open({ node: id });
     setFlight({ node: id });
   }
 
-  const focusOn = (id: string) => patch(callFocus(id));
-  const openCalls = (scope: CallScope) => patch({ ...openView(view, "calls"), ...callScope(scope) });
+  const focusOn = (id: string) => open({ ...(view.view === "calls" ? {} : openView(view, "calls")), ...callFocus(id) });
+  const openCalls = (scope: CallScope) => open({ ...openView(view, "calls"), ...callScope(scope) });
 
   async function expand(id: string) {
     const node = graph?.nodes.get(id);
-    if (!graph || !node) return;
+    if (!graph || !node || node.kind === "type") return;
+    const setGraph = graph === result ? setExpandedResult : setExpanded;
     try {
       const around = await api.neighbors(graph.repo, id, { limit: NEIGHBOR_LIMIT, confidence });
       const wanted = (n: GraphNode) => !n.external || (n.builtin ? builtin : external);
@@ -162,7 +228,7 @@ export function App() {
         return;
       }
       const added = fresh.slice(0, EXPAND_LIMIT);
-      setExpanded(expandGraph(graph, id, added, around.edges));
+      setGraph(expandGraph(graph, id, added, around.edges));
       setNotice(
         added.length < fresh.length
           ? `Added the ${added.length} most connected of ${count(fresh.length)} missing neighbours`
@@ -177,12 +243,16 @@ export function App() {
   // filter change, a selected node that is filtered out is deselected instead.
   const linked = useRef(view.node);
   useEffect(() => {
-    if (!graph || !view.node || view.repo !== graph.repo || view.view !== graph.kind || loading) return;
+    if (!base || !view.node || view.repo !== base.repo || view.view !== base.kind || loading) return;
+    if (showingResult) {
+      linked.current = "";
+      return;
+    }
     if (linked.current) {
       linked.current = "";
-      if (view.node !== graph.root) void navigate(view.node); // all around the root is in view already
-    } else if (!graph.nodes.has(view.node)) patch({ node: "" });
-  }, [graph, loading]);
+      if (view.node !== base.root) void navigate(view.node); // all around the root is in view already
+    } else if (!base.nodes.has(view.node)) patch({ node: "" });
+  }, [base, loading, showingResult]);
 
   // The id of a function has its line, so an old link may lead nowhere.
   const missing = calls && focus !== "" && fetched.error?.status === 404;
@@ -194,7 +264,8 @@ export function App() {
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && !document.querySelector("dialog[open]")) patch({ node: "" });
+      if (e.key !== "Escape" || document.querySelector("dialog[open]") || (e.target as Element).closest?.(".drawer")) return;
+      patch({ node: "" });
     };
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
@@ -237,18 +308,18 @@ export function App() {
         <GraphCanvas
           graph={graph}
           grouping={grouping}
-          sizeBy={view.sizeBy}
-          typeOnly={view.typeOnly}
-          isolated={view.isolated}
+          sizeBy={result && view.sizeBy === "files" ? "degree" : view.sizeBy}
+          typeOnly={view.typeOnly || result !== undefined}
+          isolated={view.isolated || result !== undefined}
           selected={selected?.id ?? ""}
           legendGroup={legendGroup}
           flight={flight}
           theme={theme}
-          stale={loading}
+          stale={result || view.show ? answer.loading && !queried : loading}
           onSelect={(node) => patch({ node })}
           onExpand={(id) => (graph.kind === "calls" ? focusOn(id) : void expand(id))}
         />
-        {graph.nodes.size === 0 && !loading && (
+        {!result && graph.nodes.size === 0 && !loading && (
           <div className="canvas-message">
             <Message title={filtered ? `No ${noun} matches the filters` : `No ${noun === "file" ? "source file" : noun}s`}>
               {filtered ? (
@@ -262,8 +333,19 @@ export function App() {
           </div>
         )}
         <div className="canvas-top">
-          {calls && <ScopeBar view={view} onSelect={navigate} onChange={patch} />}
-          {graph.nodes.size < graph.total.nodes && (
+          {result && (
+            <div className="result-bar" role="status">
+              <span>
+                Showing {queried ? "query result" : <strong>{question?.title}</strong>} · {plural(result.nodes.size, "node")}
+                {result.nodes.size < result.total.nodes && ` of ${count(result.total.nodes)}`}
+              </span>
+              <button className="button" onClick={() => open({ node: "" })}>
+                <Icon name="back" size={14} /> Back to {viewTitles[view.view]}
+              </button>
+            </div>
+          )}
+          {!result && calls && <ScopeBar view={view} onSelect={navigate} onChange={patch} />}
+          {!result && graph.nodes.size < graph.total.nodes && (
             <Truncation
               noun={`${noun}s`}
               order={graph.root ? "the nearest" : "the most connected"}
@@ -286,19 +368,20 @@ export function App() {
         job={ingest.job}
         view={view.view}
         nodes={nodes}
-        truncated={graph !== undefined && graph.nodes.size < graph.total.nodes}
+        truncated={base !== undefined && base.nodes.size < base.total.nodes}
         theme={theme}
         onRepo={(id) => patch(openRepo(id))}
-        onView={(v) => v !== view.view && patch(openView(view, v))}
+        onView={(v) => (v !== view.view ? open(openView(view, v)) : result && open({ node: "" }))}
         onAdd={openAdd}
         onDelete={setDeleting}
-        onNode={(id) => (calls && !graph?.nodes.has(id) ? focusOn(id) : void navigate(id))}
+        onNode={(id) => (calls && !graph?.nodes.has(id) && !base?.nodes.has(id) ? focusOn(id) : void navigate(id))}
         onTheme={toggleTheme}
       />
       <FilterRail
         stats={shown?.stats}
         view={view}
-        total={graph?.kind === view.view ? graph.total.nodes : undefined}
+        total={base?.kind === view.view ? base.total.nodes : undefined}
+        result={result !== undefined}
         legend={
           grouping &&
           graph &&
@@ -325,10 +408,11 @@ export function App() {
           key={selected.id}
           node={selected}
           details={selectedDetails}
-          focused={graph?.root === selected.id}
+          focused={!result && graph?.root === selected.id}
           onNavigate={navigate}
           onFocus={focusOn}
           onExpand={expand}
+          onAsk={ask}
           onClose={() => patch({ node: "" })}
         />
       ) : selected?.kind === "package" && shown ? (
@@ -341,8 +425,11 @@ export function App() {
           onNavigate={navigate}
           onExpand={expand}
           onCalls={openCalls}
+          onAsk={ask}
           onClose={() => patch({ node: "" })}
         />
+      ) : selected?.kind === "type" ? (
+        <TypeDetails key={selected.id} node={selected} details={selectedDetails} onNavigate={navigate} onClose={() => patch({ node: "" })} />
       ) : selected ? (
         <FileDetails
           key={selected.id}
@@ -351,16 +438,61 @@ export function App() {
           details={selectedDetails}
           onNavigate={navigate}
           onExpand={expand}
-          onFolder={(pathPrefix) => patch({ pathPrefix })}
+          onFolder={(pathPrefix) => open({ pathPrefix })}
           onCalls={openCalls}
+          onAsk={ask}
           onClose={() => patch({ node: "" })}
         />
       ) : shown && !error ? (
-        <RepoDetails kind={shown.graph.kind} repo={shown.repo} stats={shown.stats} nodes={nodes} onNavigate={navigate} />
+        <RepoDetails kind={view.view} repo={shown.repo} stats={shown.stats} nodes={nodes} onNavigate={navigate} />
       ) : (
         <aside className="details" />
       )}
-      <Drawer />
+      <Drawer
+        panel={view.panel}
+        onPanel={(panel) => patch({ panel })}
+        panels={{
+          questions: repo && (
+            <Suspense fallback={<p className="panel-note">Loading</p>}>
+              <QuestionsPanel
+                questions={questions}
+                question={question}
+                params={view.params}
+                answer={answer}
+                repo={repo.id}
+                selected={selected}
+                shown={view.show && !queried}
+                onPick={(q) => patch({ question: q.id, params: startParams(q, view, selected?.id || view.focus) })}
+                onRun={(params) => {
+                  patch({ params });
+                  setAsked((n) => n + 1);
+                }}
+                onShow={showAnswer}
+                onNode={(id) => void navigate(id)}
+                onCypher={(query) => {
+                  setOpened({ query });
+                  patch({ panel: "cypher" });
+                }}
+              />
+            </Suspense>
+          ),
+          cypher: repo && (
+            <Suspense fallback={<p className="panel-note">Loading the editor</p>}>
+              <CypherPanel
+                repo={repo.id}
+                opened={opened}
+                selected={selected?.id ?? ""}
+                shown={queried !== undefined && queried === plainResult}
+                onShow={(found) => {
+                  setQueried(found && resultGraph(repo.id, `query ${++queries.current}`, found.graph));
+                  patch({ show: false, node: "" });
+                }}
+                onNode={(id) => void navigate(id)}
+              />
+            </Suspense>
+          ),
+        }}
+      />
       {adding && (
         <AddRepoDialog
           job={ingest.job}

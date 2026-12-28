@@ -10,8 +10,8 @@ Status values: pending, coding, in review, fixing, done.
 | 2 | Repo walk + tree-sitter extraction for Go and TS/JS; files graph end to end | done | 55fc828 | go-tree-sitter 0.25; edges match the TypeScript compiler on 3 repos and an independent Go resolver on 3 repos | |
 | 3 | UI shell with Sigma canvas on the files view | done | 6947bb8 | sigma 4.1, graphology 0.26; ~60 fps on 2,000 nodes with a GPU (agent-measured) | |
 | 4 | Remaining languages (Python, PHP, C, C++, C#), manifests, package graph | done | 52c3f56 | all 8 languages ingest; package graph + Packages view; checked against ast, Roslyn, gcc -MM, go list (agent-run) | |
-| 5 | Call graph extraction/resolution for all languages; calls view | done | (next log line) | 229k call edges across 17 repos; Go recall 99.3–99.8% vs a go/types oracle (agent-run) | |
-| 6 | Built-in questions + Cypher console | pending | | |
+| 5 | Call graph extraction/resolution for all languages; calls view | done | 81ddecf | 229k call edges across 17 repos; Go recall 99.3–99.8% vs a go/types oracle (agent-run) | |
+| 6 | Built-in questions + Cypher console | done | (next log line) | 13 questions, each under 0.7s on the largest repos (agent-measured); read-only console with query guard | |
 | 7 | Ask: natural language to Cypher (claude CLI default, Anthropic API alternative) | pending | | |
 | 8 | Polish: filters, layouts, README with embedded screenshots | pending | | screenshots from public repos only (redis, hono, leveldb, fmt, cobra), stored in docs/screenshots/ |
 
@@ -46,3 +46,10 @@ Status values: pending, coding, in review, fixing, done.
   - Known gaps: C# and C++ overloads are not distinguished by argument type; interfaces with more than 3 implementers give no edge; minified JS is unreliable; tree-sitter parse errors can lose definitions (worst: redis 196 files, openpairing2 161).
   - Added API: `view=calls` on `/graph`, function ids on `/neighbors` (depth ≤ 5) and `/details`, `GET /api/repos/{id}/search`.
   - For step 8: in dense focus columns some labels run into the next column; saved focus links break when code moves (ids contain line:col).
+- 2026-12-28: step 5 committed (81ddecf); step 6 handed to Opus.
+- 2026-12-28: step 6 reviewed (rebuild, tests, line-by-line read of the Cypher guard and Host check, screenshots); no blocking findings.
+  - Security: queries run through `graph.Client.RunReadOnly` — a tokenising guard (`internal/cypher`) plus a READ transaction with a 10s server-side timeout, 1000-row and 8 MiB caps. Neo4j itself refused 19 of 19 write/schema/APOC-write queries with the guard bypassed (agent test). `LOAD CSV` is NOT refused by READ mode, so only the guard stops it; procedures and namespaced functions are allow-listed. Requests with a foreign Host header get 403 (`LANGSPIDER_ALLOWED_HOSTS` to add names).
+  - Questions: dependencies, dependents, longest-chain, profile, fan, cycles, shortest-path, common, orphans, entry-points, external-packages, cross-language, hotspots. Graph algorithms (SCC, layering, longest chain) run in Go (`internal/algo`); each answer links to equivalent Cypher where one exists.
+  - Verified on cobra against an independent script (agent-run): per-level breadth of `Command.ExecuteC` (17/52/31 down, 4/10/196 up), longest chain of 15 steps, cycles, 60 shortest paths.
+  - Remaining risks: one huge record is decoded before the size cap applies; a pathological regex may outlive the timeout. Carry forward to step 7: harden docker-compose (disable CSV file import, restrict procedures) as defence in depth.
+  - No automated frontend tests; initial JS is 813 kB (225 kB gzip), the Cypher editor loads on demand.

@@ -46,6 +46,7 @@ const (
 	maxCallDepth     = 5 // for functions
 	defaultHits      = 20
 	maxHits          = 200
+	maxBody          = 256 << 10
 	sseInterval      = 100 * time.Millisecond // minimum time between progress events
 	sseKeepAlive     = 15 * time.Second
 )
@@ -345,6 +346,18 @@ func writeResult(w http.ResponseWriter, r *http.Request, v any, err error) {
 	default:
 		writeJSON(w, http.StatusOK, v)
 	}
+}
+
+// decode reads a JSON body, with numbers as json.Number. It answers the request
+// itself and returns false if the body is invalid.
+func decode(w http.ResponseWriter, r *http.Request, v any) bool {
+	d := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxBody))
+	d.UseNumber()
+	if err := d.Decode(v); err != nil {
+		writeError(w, http.StatusBadRequest, "the body must be a JSON object of at most 256 kB: "+err.Error())
+		return false
+	}
+	return true
 }
 
 func writeError(w http.ResponseWriter, status int, message string) {

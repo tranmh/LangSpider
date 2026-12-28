@@ -1,6 +1,6 @@
 import { UndirectedGraph } from "graphology";
 import louvain from "graphology-communities-louvain";
-import type { Graph, GraphEdge, GraphNode } from "../api";
+import type { Graph, GraphEdge, GraphNode, Highlight } from "../api";
 import type { ViewName } from "../viewState";
 
 /** The part of a repo that is on the canvas: a server response plus expansions. */
@@ -8,15 +8,21 @@ export type LoadedGraph = {
   repo: string;
   /** Identifies the content: repo, version and filters. */
   view: string;
-  kind: ViewName;
+  kind: ViewName | "result";
   /** Changes on every fetch, but not when nodes are added by an expansion. */
   key: number;
   nodes: Map<string, GraphNode>;
   edges: Map<string, GraphEdge>;
   total: Graph["total"];
   truncated: boolean;
-  /** The function in the centre, whose callers and callees these are. */
+  /** The node in the centre, whose callers and callees these are. */
   root?: string;
+  /** Only one side of the root is of interest: what it leads to, or what leads to it. */
+  side?: "in" | "out";
+  /** Of a result: what stands out. */
+  highlight?: Highlight;
+  /** Edges that are emphasised. */
+  path?: Set<string>;
   communities: Map<string, number>;
   /** The node that the last expansion started from. */
   origin?: string;
@@ -24,7 +30,7 @@ export type LoadedGraph = {
 
 let nextKey = 1;
 
-export function loadedGraph(repo: string, view: string, kind: ViewName, g: Graph, root?: string): LoadedGraph {
+export function loadedGraph(repo: string, view: string, kind: LoadedGraph["kind"], g: Graph, root?: string): LoadedGraph {
   const nodes = new Map(g.nodes.map((n) => [n.id, n]));
   const edges = new Map(g.edges.filter((e) => nodes.has(e.source) && nodes.has(e.target)).map((e) => [e.id, e]));
   return {
@@ -39,6 +45,14 @@ export function loadedGraph(repo: string, view: string, kind: ViewName, g: Graph
     root,
     communities: detectCommunities(nodes, edges),
   };
+}
+
+/** Its nodes are in columns, so there is nothing to arrange. */
+export const isFixed = (g: LoadedGraph | undefined) => g !== undefined && (g.highlight?.chain !== undefined || (g.root !== undefined && g.nodes.has(g.root)));
+
+/** The answer to a question or the nodes and relationships that a query found. */
+export function resultGraph(repo: string, view: string, g: Graph, highlight?: Highlight, side?: "in" | "out"): LoadedGraph {
+  return { ...loadedGraph(repo, view, "result", g, highlight?.root), side, highlight, path: new Set(highlight?.path) };
 }
 
 /** Adds nodes around origin, and those edges that have both ends in the result. */

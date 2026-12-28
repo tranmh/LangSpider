@@ -1,12 +1,12 @@
 import { DirectedGraph } from "graphology";
 import Sigma from "sigma";
-import { extremityArrow, layerDashed, pathLine, pathLoop, sdfCircle, sdfDiamond, sdfSquare, type FragmentLayer } from "sigma/rendering";
+import { extremityArrow, layerDashed, pathLine, pathLoop, sdfCircle, sdfDiamond, sdfSquare, sdfTriangle, type FragmentLayer } from "sigma/rendering";
 import type { Confidence, GraphNode } from "../api";
 import type { GraphColors } from "../theme";
 import type { SizeBy } from "../viewState";
 import { markOf, type Grouping, type Mark } from "./grouping";
-import { boundingBox, ForceLayout, initialPositions, layeredPositions, positionsAround, removeOverlaps, shelfPositions, type Point } from "./layout";
-import { edgeWeights, multiplicity, type LoadedGraph } from "./model";
+import { boundingBox, chainPositions, ForceLayout, initialPositions, layeredPositions, positionsAround, removeOverlaps, shelfPositions, type Point } from "./layout";
+import { edgeWeights, isFixed, multiplicity, type LoadedGraph } from "./model";
 import { canvasLabels, fullName } from "./names";
 
 type NodeAttributes = Point & {
@@ -15,7 +15,7 @@ type NodeAttributes = Point & {
   core: string; // the inside; other than color for hollow nodes
   dimColor: string;
   dimCore: string;
-  shape: "circle" | "diamond" | "square";
+  shape: "circle" | "diamond" | "square" | "triangle";
   label: string;
 };
 type EdgeAttributes = {
@@ -46,7 +46,7 @@ const LABEL_FONT = '500 Inter, "Segoe UI", system-ui, sans-serif';
 // The layer draws nothing where the gap is zero, so solid means one endless dash.
 const SOLID = { dash: 100_000, gap: 0.2 };
 const DASHED = { dash: 5, gap: 4 };
-const shapes: Record<Mark, NodeAttributes["shape"]> = { disc: "circle", soft: "circle", ring: "circle", diamond: "diamond", square: "square" };
+const shapes: Record<Mark, NodeAttributes["shape"]> = { disc: "circle", soft: "circle", ring: "circle", diamond: "diamond", square: "square", triangle: "triangle" };
 // Ink of a call by how sure it is; dashes set the least sure ones apart as well.
 const callInk: Record<Confidence, { opacity: number; size: number }> = {
   exact: { opacity: 1, size: 1 },
@@ -57,6 +57,7 @@ const CAMERA_HOME = { x: 0.5, y: 0.5, angle: 0, ratio: 1 };
 const FIT_PADDING = 48;
 // Columns of functions reach into the corners: room for the bar above, and for labels.
 const COLUMNS_PADDING = { top: 72, right: 190 };
+const RESULT_PADDING = { top: 72, right: 110 };
 const LABEL_SIZE = 11.5;
 const FOCUS_LABEL_SIZE = 13;
 const LABEL_MARGIN = 3; // between a node and its label
@@ -64,6 +65,7 @@ const LABEL_SPACING = { x: 10, y: 5 }; // kept free between labels
 const RING_WIDTH = 3;
 const MIN_LABELED_SIZE = 5.5;
 const MAX_NEIGHBOR_LABELS = 30;
+const PATH_WIDTH = 2.4;
 const CROWD = 120; // more edges than this around a node are drawn thinner
 
 // Going back to an earlier view of a repo restores its picture; a new view of the
@@ -108,7 +110,7 @@ function createSigma(container: HTMLElement, colors: GraphColors) {
     },
     primitives: {
       nodes: {
-        shapes: [sdfCircle(), sdfDiamond(), sdfSquare()],
+        shapes: [sdfCircle(), sdfDiamond(), sdfSquare(), sdfTriangle()],
         variables: { core: { type: "color", default: "#000000" } },
         layers: [layerRing()],
         label: { margin: LABEL_MARGIN },
@@ -216,6 +218,7 @@ export class Scene {
   /** What the camera returns to when the layout ends; nothing once the user moved it. */
   private cameraGoal: { node?: string } | undefined = {};
   private readonly resize: ResizeObserver;
+  private refit = 0;
   private focus = "";
   /** The nodes that may have a label, most important first. */
   private labelCandidates: string[] = [];
@@ -270,12 +273,19 @@ export class Scene {
     });
     // Positions on screen are only up to date after rendering.
     this.sigma.on("afterRender", () => this.labelsStale && this.placeLabels());
-    this.resize = new ResizeObserver(() => container.offsetWidth > 0 && container.offsetHeight > 0 && this.sigma.resize());
+    this.resize = new ResizeObserver(() => {
+      if (container.offsetWidth === 0 || container.offsetHeight === 0) return;
+      this.sigma.resize();
+      clearTimeout(this.refit);
+      // The drawer takes room from the canvas; a view that the user chose stays.
+      this.refit = window.setTimeout(() => this.data && this.cameraGoal && !this.cameraGoal.node && !this.layout.running && this.fit(), 150);
+    });
     this.resize.observe(container);
   }
 
   kill() {
     this.resize.disconnect();
+    clearTimeout(this.refit);
     this.layout.stop();
     this.sigma.kill();
   }
@@ -303,13 +313,16 @@ export class Scene {
     this.hovered = "";
     this.callbacks.onHover(undefined);
 
-    if (data.root) {
-      this.draw(data, layeredPositions(data, data.root));
+    const chain = data.highlight?.chain;
+    if (isFixed(data)) {
+      const fixed = chain ? chainPositions(chain) : layeredPositions(data, data.root!);
+      this.shelve(data, fixed);
+      this.draw(data, fixed);
       this.fit();
       return;
     }
     const settled = settledViews.get(data.view);
-    const last = lastPositions.get(data.repo);
+    const last = data.kind === "result" ? undefined : lastPositions.get(data.repo);
     const connected = this.connectedIds(data);
     const familiar = last !== undefined && connected.filter((id) => last.has(id)).length > connected.length * 0.9;
     const positions = new Map(settled ?? initialPositions(data));
@@ -365,7 +378,7 @@ export class Scene {
   private shelve(data: LoadedGraph, positions: Map<string, Point>) {
     const isolated = [...data.nodes.values()].filter((n) => !positions.has(n.id));
     isolated.sort((a, b) => fullName(a).localeCompare(fullName(b)));
-    shelfPositions(isolated, positions);
+    shelfPositions(isolated, positions, data.kind === "result" ? 5 : undefined);
   }
 
   private move(connected: Map<string, Point>) {
@@ -395,7 +408,7 @@ export class Scene {
   /** Keeps the positions of the connected files; the others only fill the shelf. */
   private settle(positions: Map<string, Point>) {
     settledViews.set(this.data!.view, positions);
-    lastPositions.set(this.data!.repo, positions);
+    if (this.data!.kind !== "result") lastPositions.set(this.data!.repo, positions);
   }
 
   private startLayout() {
@@ -482,17 +495,18 @@ export class Scene {
         const ink = e.confidence ? callInk[e.confidence] : { opacity: e.typeOnly ? 0.7 : 1, size: 1 };
         const share = edges > 1000 && !weight ? Math.max(0.35, Math.sqrt(weights.get(id)!)) : 1;
         const sameGroup = color.get(source) === color.get(target);
-        const size = (edges > 4000 ? 0.7 : 1) * ink.size * (weight ? 0.8 + 0.5 * Math.min(6, Math.log2(weight)) : 1);
+        const onPath = data.path?.has(id);
+        const size = onPath ? PATH_WIDTH : (edges > 4000 ? 0.7 : 1) * ink.size * (weight ? 0.8 + 0.5 * Math.min(6, Math.log2(weight)) : 1);
         return {
           ...attr,
           // Links between groups are neutral, so that the groups stand out.
-          color: sameGroup ? color.get(source)! : colors.edge,
+          color: onPath ? mix(color.get(source)!, colors.ink, 0.35) : sameGroup ? color.get(source)! : colors.edge,
           litColor: mix(color.get(source)!, colors.ink, 0.35),
-          opacity: opacity * share * ink.opacity,
+          opacity: onPath ? 0.95 : opacity * share * ink.opacity,
           litOpacity: e.confidence ? 0.95 * ink.opacity : 0.9,
           size,
-          litSize: weight ? Math.max(1.2, size) : 1.4,
-          head: arrows ? "arrow" : "none",
+          litSize: weight ? Math.max(1.2, size) : Math.max(1.4, size),
+          head: arrows || onPath ? "arrow" : "none",
         };
       },
       { attributes: ["color", "litColor", "litSize", "litOpacity", "opacity", "size", "head"] },
@@ -706,11 +720,12 @@ export class Scene {
     const { width, height } = this.sigma.getDimensions();
     const onScreen = points.map((p) => this.sigma.framedGraphToViewport(p, { cameraState: CAMERA_HOME }));
     const box = boundingBox(onScreen);
-    const { top, right } = this.data?.root ? COLUMNS_PADDING : { top: FIT_PADDING, right: FIT_PADDING };
+    const columns = isFixed(this.data);
+    const { top, right } = columns ? COLUMNS_PADDING : this.data?.kind === "result" ? RESULT_PADDING : { top: FIT_PADDING, right: FIT_PADDING };
     let ratio = Math.max(
       (box.x2 - box.x1) / (width - FIT_PADDING - right),
       (box.y2 - box.y1) / (height - FIT_PADDING - top),
-      this.data?.root ? 0.25 : 0.05,
+      columns ? clamp(5 / ids.length, 0.25, 2.5) : 0.05,
     );
     let target = this.sigma.viewportToFramedGraph(
       {
@@ -721,7 +736,7 @@ export class Scene {
     );
     if (center) {
       target = points[0];
-      ratio = clamp(ratio, 0.12, 0.5);
+      ratio = clamp(ratio, 0.12, this.data?.kind === "result" ? 1 : 0.5);
     }
     void this.sigma.getCamera().animate({ ...target, ratio, angle: 0 }, { duration: 450 });
   }
