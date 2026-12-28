@@ -10,12 +10,12 @@ export function Swatch({ slot, mark = "disc" }: { slot: number | null; mark?: Ma
 }
 
 /** The shape alone, as colours on the canvas depend on the grouping. */
-export const PackageMark = ({ node }: { node: GraphNode }) => <Swatch slot={null} mark={markOf(node)} />;
+export const NodeMark = ({ node }: { node: GraphNode }) => <Swatch slot={null} mark={markOf(node)} />;
 
 export const languageLabel = (n: GraphNode) => (n.kind === "package" ? ecosystemName(n.language) : languageName(n.language));
 
 /** A path or package name with its last part emphasised; the rest is cut first. */
-export function Name({ node }: { node: Pick<GraphNode, "kind" | "label" | "path" | "language"> }) {
+export function Name({ node }: { node: Parameters<typeof splitName>[0] }) {
   const [parent, name] = splitName(node);
   return (
     <span className="path" title={parent + name}>

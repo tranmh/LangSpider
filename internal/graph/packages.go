@@ -45,7 +45,7 @@ func (c *Client) PackageGraph(ctx context.Context, repo string, filter PackageFi
 		return nil, err
 	}
 	g.Truncated = len(g.Nodes) < g.Total.Nodes
-	g.Edges, err = packageKind.edges(ctx, c, repo, g.Nodes)
+	g.Edges, err = packageKind.edges(ctx, c, g.Nodes, params)
 	return g, err
 }
 
@@ -73,7 +73,7 @@ func packageNodes(ctx context.Context, c *Client, where string, params map[strin
 	return nodes, nil
 }
 
-func dependenciesAmong(ctx context.Context, c *Client, repo string, nodes []Node) ([]Edge, error) {
+func dependenciesAmong(ctx context.Context, c *Client, nodes []Node, params map[string]any) ([]Edge, error) {
 	keys := make([]string, len(nodes))
 	for i, n := range nodes {
 		keys[i] = n.ID[len(kindPackage)+1:]
@@ -83,7 +83,7 @@ func dependenciesAmong(ctx context.Context, c *Client, repo string, nodes []Node
 		WITH a.language + ':' + a.name AS source, b.language + ':' + b.name AS target, d
 		WHERE source IN $keys AND target IN $keys
 		RETURN source, target, d.weight AS weight, d.files AS files
-		ORDER BY source, target`, map[string]any{"repo": repo, "keys": keys})
+		ORDER BY source, target`, map[string]any{"repo": params["repo"], "keys": keys})
 	if err != nil {
 		return nil, fmt.Errorf("read package dependencies: %w", err)
 	}
@@ -170,19 +170,48 @@ func (c *Client) packageStats(ctx context.Context, repo string, s *Stats) error 
 	return nil
 }
 
-// Details is what the graph views do not show about a node. For a file only
-// Packages is set, for a package everything else.
+// Details is what the graph views do not show about a node. Which fields are
+// set depends on its kind.
 type Details struct {
-	// Packages lists the external packages that the file uses, builtin ones last.
-	Packages []UsedPackage `json:"packages,omitempty"`
+	Node Node `json:"node"` // the node itself
 
-	Files []FileCount `json:"files,omitempty"` // contained files; Count is the number of lines
+	// Files: Packages lists the external packages that the file uses, builtin
+	// ones last. Functions and Types are those it defines, by line.
+	Packages  []UsedPackage `json:"packages,omitempty"`
+	Functions []Node        `json:"functions,omitempty"` // also the methods of a type
+	Types     []Node        `json:"types,omitempty"`
+
+	Files []FileCount `json:"files,omitempty"` // of a package; Count is the number of lines
 	// Importers lists the files outside of the package that import it.
 	Importers  []FileCount `json:"importers,omitempty"` // at most maxDetailFiles
 	ImportedBy int         `json:"importedBy,omitempty"`
 	// Dependencies names the files behind each dependency, by package node id:
 	// those with the most imports, at most maxDependencyFiles.
 	Dependencies map[string][]FileCount `json:"dependencies,omitempty"`
+
+	// Calls counts the call sites in a file or package.
+	Calls *CallCounts `json:"calls,omitempty"`
+
+	// Functions: the other ends of its calls, at most maxDetailCalls of each,
+	// surest first, whatever the confidence. The totals count all.
+	Callers      []CalledNode `json:"callers,omitempty"`
+	Callees      []CalledNode `json:"callees,omitempty"`
+	TotalCallers int          `json:"totalCallers,omitempty"`
+	TotalCallees int          `json:"totalCallees,omitempty"`
+	Type         *Node        `json:"type,omitempty"` // of a method
+
+	// Types: what they extend or implement, and what does so with them.
+	Bases    []Node `json:"bases,omitempty"`
+	Subtypes []Node `json:"subtypes,omitempty"`
+}
+
+// CalledNode is the other end of a call.
+type CalledNode struct {
+	Node
+	Count      int    `json:"count"`
+	Line       int    `json:"line"` // in the file of the caller
+	Confidence string `json:"confidence"`
+	Candidates int    `json:"candidates"`
 }
 
 type UsedPackage struct {
@@ -198,15 +227,16 @@ type FileCount struct {
 const (
 	maxDetailFiles     = 200
 	maxDependencyFiles = 3
+	maxDetailCalls     = 200
 )
 
-// NodeDetails returns the details of a file or package.
+// NodeDetails returns the details of a node.
 func (c *Client) NodeDetails(ctx context.Context, repo, id string) (*Details, error) {
 	kind, key, ok := parseNodeID(id)
 	if !ok {
 		return nil, ErrNodeNotFound
 	}
-	params := map[string]any{"repo": repo, "key": key, "limit": 1, "files": maxDetailFiles, "perDependency": maxDependencyFiles}
+	params := map[string]any{"repo": repo, "key": key, "limit": 1, "files": maxDetailFiles, "perDependency": maxDependencyFiles, "confidences": confidences("")}
 	nodes, err := kind.nodes(ctx, c, kind.key+` = $key`, params)
 	if err != nil {
 		return nil, err
@@ -214,21 +244,31 @@ func (c *Client) NodeDetails(ctx context.Context, repo, id string) (*Details, er
 	if len(nodes) == 0 {
 		return nil, ErrNodeNotFound
 	}
-	if kind.label == fileKind.label {
-		return c.fileDetails(ctx, params)
+	d := &Details{Node: nodes[0]}
+	switch kind.label {
+	case fileKind.label:
+		err = c.fileDetails(ctx, params, d)
+	case packageKind.label:
+		err = c.packageDetails(ctx, params, d)
+	case functionKind.label:
+		err = c.functionDetails(ctx, params, d)
+	case typeKind.label:
+		err = c.typeDetails(ctx, params, d)
 	}
-	return c.packageDetails(ctx, params)
+	if err != nil {
+		return nil, err
+	}
+	return d, nil
 }
 
-func (c *Client) fileDetails(ctx context.Context, params map[string]any) (*Details, error) {
+func (c *Client) fileDetails(ctx context.Context, params map[string]any, d *Details) error {
 	records, err := c.read(ctx, `
 		MATCH (:File {repo: $repo, path: $key})-[u:USES]->(p:Package)
 		RETURN p.name AS name, p.language AS language, p.builtin AS builtin, p.version AS version, u.count AS count
 		ORDER BY builtin, toLower(name)`, params)
 	if err != nil {
-		return nil, fmt.Errorf("read used packages: %w", err)
+		return fmt.Errorf("read used packages: %w", err)
 	}
-	d := &Details{}
 	for _, rec := range records {
 		name, language := get[string](rec, "name"), get[string](rec, "language")
 		d.Packages = append(d.Packages, UsedPackage{
@@ -237,18 +277,18 @@ func (c *Client) fileDetails(ctx context.Context, params map[string]any) (*Detai
 			Count: int(get[int64](rec, "count")),
 		})
 	}
-	return d, nil
+	return c.fileSymbols(ctx, params, d)
 }
 
-func (c *Client) packageDetails(ctx context.Context, params map[string]any) (*Details, error) {
+func (c *Client) packageDetails(ctx context.Context, params map[string]any, d *Details) error {
 	// The package p with key $key, found through the index on repo.
 	const match = `MATCH (p:Package {repo: $repo}) WHERE p.language + ':' + p.name = $key `
-	d := &Details{Dependencies: map[string][]FileCount{}}
+	d.Dependencies = map[string][]FileCount{}
 	files, err := c.read(ctx, match+`
 		MATCH (p)-[:CONTAINS]->(f:File)
 		RETURN f.path AS path, f.loc AS count ORDER BY path`, params)
 	if err != nil {
-		return nil, fmt.Errorf("read files of package: %w", err)
+		return fmt.Errorf("read files of package: %w", err)
 	}
 	d.Files = fileCounts(files)
 
@@ -265,7 +305,7 @@ func (c *Client) packageDetails(ctx context.Context, params map[string]any) (*De
 		WITH collect({path: path, count: count}) AS found
 		RETURN size(found) AS total, found[..$files] AS files`, params)
 	if err != nil {
-		return nil, fmt.Errorf("read importers of package: %w", err)
+		return fmt.Errorf("read importers of package: %w", err)
 	}
 	if len(importers) > 0 {
 		d.ImportedBy = int(get[int64](importers[0], "total"))
@@ -283,12 +323,19 @@ func (c *Client) packageDetails(ctx context.Context, params map[string]any) (*De
 		WITH q, collect({path: path, count: count}) AS found
 		RETURN q.language AS language, q.name AS name, found[..$perDependency] AS files`, params)
 	if err != nil {
-		return nil, fmt.Errorf("read dependencies of package: %w", err)
+		return fmt.Errorf("read dependencies of package: %w", err)
 	}
 	for _, rec := range dependencies {
 		d.Dependencies[packageNodeID(get[string](rec, "language"), get[string](rec, "name"))] = fileCountList(rec, "files")
 	}
-	return d, nil
+	counts, err := c.read(ctx, match+`
+		MATCH (p)-[:CONTAINS]->(f:File)
+		RETURN `+callCounts, params)
+	if err != nil {
+		return fmt.Errorf("read calls of package: %w", err)
+	}
+	d.Calls = readCallCounts(counts)
+	return nil
 }
 
 func fileCounts(records []*neo4j.Record) []FileCount {

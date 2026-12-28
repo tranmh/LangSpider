@@ -1,21 +1,41 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
-import type { GraphNode } from "../api";
+import { api, type GraphNode } from "../api";
 import { count } from "../format";
 import { Icon } from "./Icon";
 import { Popover } from "./Popover";
+import { useAsync } from "../hooks";
 import { fullName, splitName } from "../graph/names";
-import { Name, PackageMark } from "./Swatch";
+import { Name, NodeMark } from "./Swatch";
 
 const MAX_RESULTS = 12;
+const TYPING_PAUSE = 120; // ms
+const NONE: GraphNode[] = [];
 
-type Props = { noun: "file" | "package"; nodes: GraphNode[]; truncated: boolean; onPick: (id: string) => void };
+type Props = {
+  noun: "file" | "package" | "function";
+  nodes: GraphNode[];
+  /** The repo to search on the server, instead of the nodes. */
+  remote: string | undefined;
+  onPick: (id: string) => void;
+};
 
-export function SearchBox({ noun, nodes, truncated, onPick }: Props) {
+export function SearchBox({ noun, nodes, remote, onPick }: Props) {
   const [query, setQuery] = useState("");
   const [open, setOpen] = useState(false);
   const [active, setActive] = useState(0);
   const input = useRef<HTMLInputElement>(null);
-  const results = useMemo(() => search(nodes, query), [nodes, query]);
+  const local = useMemo(() => (remote ? NONE : search(nodes, query)), [remote, nodes, query]);
+  const text = query.trim();
+  const found = useAsync(
+    remote && text
+      ? async (signal) => {
+          await new Promise((resolve) => setTimeout(resolve, TYPING_PAUSE));
+          return signal.aborted ? NONE : api.search(remote, noun, text, MAX_RESULTS, signal);
+        }
+      : null,
+    [remote, noun, text],
+  );
+  const results = remote ? (found.data ?? NONE) : local;
 
   useEffect(() => {
     const onKey = (e: globalThis.KeyboardEvent) => {
@@ -46,7 +66,7 @@ export function SearchBox({ noun, nodes, truncated, onPick }: Props) {
     e.preventDefault();
   }
 
-  const showResults = open && query.trim() !== "";
+  const showResults = open && text !== "";
   return (
     <div className="search">
       <Icon name="search" size={14} />
@@ -91,8 +111,13 @@ export function SearchBox({ noun, nodes, truncated, onPick }: Props) {
                 onPointerDown={(e) => e.preventDefault()}
                 onClick={() => pick(n)}
               >
-                {n.kind === "package" && <PackageMark node={n} />}
+                {n.kind !== "file" && <NodeMark node={n} />}
                 <Name node={n} />
+                {n.kind === "function" && (
+                  <span className="search-file mono muted" title={n.path}>
+                    <bdi>{n.path}</bdi>
+                  </span>
+                )}
                 <span className="num muted" title="Links in and out">
                   {count(n.inDegree + n.outDegree)}
                 </span>
@@ -100,12 +125,17 @@ export function SearchBox({ noun, nodes, truncated, onPick }: Props) {
             ))}
           </ul>
           <p className="menu-foot">
-            {results.length === 0
-              ? `No ${noun} matches`
-              : results.length > MAX_RESULTS
-                ? `${count(results.length)} matches, showing the best ${MAX_RESULTS}`
+            {found.error
+              ? found.error.message
+              : found.loading && results.length === 0
+                ? "Searching"
+                : results.length === 0
+                  ? `No ${noun} matches`
+                  : remote && results.length === MAX_RESULTS
+                    ? `The best ${MAX_RESULTS} matches`
+                    : results.length > MAX_RESULTS
+                      ? `${count(results.length)} matches, showing the best ${MAX_RESULTS}`
                 : `${count(results.length)} ${results.length === 1 ? "match" : "matches"}`}
-            {truncated && ` among the ${count(nodes.length)} ${noun}s shown`}
           </p>
         </Popover>
       )}

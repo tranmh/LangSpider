@@ -131,11 +131,11 @@ func TestReplaceAndRead(t *testing.T) {
 		total     Total
 		truncated bool
 	}{
-		{Neighborhood{"file:b/x.ts", 1, Out, 9}, []string{"b/x.ts", "a/hub.go"}, 1, Total{2, 1}, false},
-		{Neighborhood{"file:b/x.ts", 1, In, 9}, []string{"b/x.ts"}, 0, Total{1, 0}, false},
-		{Neighborhood{"file:b/x.ts", 3, Out, 9}, []string{"b/x.ts", "a/hub.go", "a/one.go"}, 3, Total{3, 3}, false},
-		{Neighborhood{"file:b/x.ts", 2, Both, 9}, []string{"b/x.ts", "a/hub.go", "a/one.go", "a/two.go"}, 4, Total{4, 4}, false},
-		{Neighborhood{"file:b/x.ts", 2, Both, 3}, []string{"b/x.ts", "a/hub.go", "a/one.go"}, 3, Total{4, 3}, true},
+		{Neighborhood{"file:b/x.ts", 1, Out, 9, ""}, []string{"b/x.ts", "a/hub.go"}, 1, Total{2, 1}, false},
+		{Neighborhood{"file:b/x.ts", 1, In, 9, ""}, []string{"b/x.ts"}, 0, Total{1, 0}, false},
+		{Neighborhood{"file:b/x.ts", 3, Out, 9, ""}, []string{"b/x.ts", "a/hub.go", "a/one.go"}, 3, Total{3, 3}, false},
+		{Neighborhood{"file:b/x.ts", 2, Both, 9, ""}, []string{"b/x.ts", "a/hub.go", "a/one.go", "a/two.go"}, 4, Total{4, 4}, false},
+		{Neighborhood{"file:b/x.ts", 2, Both, 3, ""}, []string{"b/x.ts", "a/hub.go", "a/one.go"}, 3, Total{4, 3}, true},
 	} {
 		g, err := c.Neighbors(ctx, id, tt.n)
 		if err != nil {
@@ -149,7 +149,7 @@ func TestReplaceAndRead(t *testing.T) {
 			t.Errorf("%+v: got %v, %d edges, %+v, truncated %v", tt.n, paths, len(g.Edges), g.Total, g.Truncated)
 		}
 	}
-	if _, err := c.Neighbors(ctx, id, Neighborhood{"file:nope.go", 1, Both, 9}); !errors.Is(err, ErrNodeNotFound) {
+	if _, err := c.Neighbors(ctx, id, Neighborhood{"file:nope.go", 1, Both, 9, ""}); !errors.Is(err, ErrNodeNotFound) {
 		t.Errorf("neighbors of a missing file: %v", err)
 	}
 
@@ -177,7 +177,7 @@ func TestReplaceAndRead(t *testing.T) {
 	if _, err := c.RepoStats(ctx, id); !errors.Is(err, ErrNotFound) {
 		t.Errorf("stats of a deleted repo: %v", err)
 	}
-	left, err := c.read(ctx, `MATCH (n:File {repo: $repo}) RETURN n`, map[string]any{"repo": id})
+	left, err := c.read(ctx, `MATCH (n:File|Function|Type|Package {repo: $repo}) RETURN n`, map[string]any{"repo": id})
 	if err != nil || len(left) > 0 {
 		t.Errorf("%d files left, %v", len(left), err)
 	}

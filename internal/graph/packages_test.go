@@ -19,7 +19,7 @@ func TestPackages(t *testing.T) {
 	snapshot := Snapshot{
 		Repo: Repo{ID: id},
 		Files: []File{
-			{"web/a.ts", "typescript", 5, web}, {"web/b.js", "javascript", 7, web}, {"web/lib/c.ts", "typescript", 1, lib}, {"app/m.go", "go", 2, app},
+			{"web/a.ts", "typescript", 5, web, CallCounts{}}, {"web/b.js", "javascript", 7, web, CallCounts{}}, {"web/lib/c.ts", "typescript", 1, lib, CallCounts{}}, {"app/m.go", "go", 2, app, CallCounts{}},
 		},
 		Imports: []FileImport{
 			{Source: "web/a.ts", Target: "web/lib/c.ts", Kind: "static", Count: 2},
@@ -97,9 +97,9 @@ func TestPackages(t *testing.T) {
 		nodes string
 		edges int
 	}{
-		{Neighborhood{"package:javascript:react", 1, In, 9}, "react web", 1},
-		{Neighborhood{"package:javascript:react", 2, Both, 9}, "fs react web web/lib", 3},
-		{Neighborhood{`package:php:A\B:c' OR 1`, 1, Both, 9}, `A\B:c' OR 1 m/app`, 1},
+		{Neighborhood{"package:javascript:react", 1, In, 9, ""}, "react web", 1},
+		{Neighborhood{"package:javascript:react", 2, Both, 9, ""}, "fs react web web/lib", 3},
+		{Neighborhood{`package:php:A\B:c' OR 1`, 1, Both, 9, ""}, `A\B:c' OR 1 m/app`, 1},
 	} {
 		g, err := c.Neighbors(ctx, id, tt.n)
 		if err != nil {

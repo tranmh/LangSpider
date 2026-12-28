@@ -1,5 +1,5 @@
 // Package resolve turns raw imports into the files or external packages they
-// refer to.
+// refer to, and call sites into the functions they call.
 package resolve
 
 import (
@@ -80,23 +80,43 @@ type FileEdge struct {
 
 // Imports resolves every import of every file, in file and source order.
 func Imports(r Repo) []ResolvedImport {
+	return newResolvers(r).imports()
+}
+
+// All resolves the imports and then the calls, which need them.
+func All(r Repo) ([]ResolvedImport, CallGraph) {
+	resolvers := newResolvers(r)
+	imports := resolvers.imports()
+	return imports, resolvers.calls(imports)
+}
+
+type resolvers struct {
+	idx    *index
+	golang *goResolver
+	js     *jsResolver
+	python *pythonResolver
+	php    *phpResolver
+	c      *cResolver
+	csharp *csharpResolver
+}
+
+func newResolvers(r Repo) *resolvers {
 	idx := newIndex(r)
-	js := newJSResolver(idx)
-	c := newCResolver(idx)
-	resolvers := map[string]Resolver{
-		"go":         newGoResolver(idx),
-		"javascript": js,
-		"typescript": js,
-		"python":     newPythonResolver(idx),
-		"php":        newPHPResolver(idx),
-		"c":          c,
-		"cpp":        c,
-		"csharp":     newCSharpResolver(idx),
+	return &resolvers{
+		idx: idx, golang: newGoResolver(idx), js: newJSResolver(idx), python: newPythonResolver(idx),
+		php: newPHPResolver(idx), c: newCResolver(idx), csharp: newCSharpResolver(idx),
+	}
+}
+
+func (r *resolvers) imports() []ResolvedImport {
+	byLanguage := map[string]Resolver{
+		"go": r.golang, "javascript": r.js, "typescript": r.js, "python": r.python, "php": r.php,
+		"c": r.c, "cpp": r.c, "csharp": r.csharp,
 	}
 	var out []ResolvedImport
-	for i := range r.Files {
-		f := &r.Files[i]
-		resolver := resolvers[f.Language]
+	for i := range r.idx.Files {
+		f := &r.idx.Files[i]
+		resolver := byLanguage[f.Language]
 		if resolver == nil {
 			continue
 		}

@@ -83,6 +83,11 @@ func TestManager(t *testing.T) {
 		t.Errorf("packages: %+v, %+v", s, store.snapshot.Packages)
 	}
 
+	if s.Functions == 0 || len(store.snapshot.Functions) != s.Functions || len(store.snapshot.Types) != s.Types ||
+		len(store.snapshot.Calls) != s.CallEdges.Exact+s.CallEdges.Import+s.CallEdges.Name || len(store.snapshot.Calls) == 0 {
+		t.Errorf("calls: %+v, %+v", s, store.snapshot.Calls)
+	}
+
 	// A late client still sees the terminal state, and the repo is free again.
 	if phases, _ := follow(t, m, id); !slices.Equal(phases, []Phase{PhaseDone}) {
 		t.Errorf("late phases: %v", phases)

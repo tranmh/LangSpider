@@ -9,11 +9,11 @@ Status values: pending, coding, in review, fixing, done.
 | 1 | Scaffolding: Go module, docker-compose (Neo4j), Makefile, schema, health endpoint, Vite shell | done | 78e54ba | neo4j-go-driver v6, Neo4j 5.26 community + APOC, React 19 / Vite 8 |
 | 2 | Repo walk + tree-sitter extraction for Go and TS/JS; files graph end to end | done | 55fc828 | go-tree-sitter 0.25; edges match the TypeScript compiler on 3 repos and an independent Go resolver on 3 repos | |
 | 3 | UI shell with Sigma canvas on the files view | done | 6947bb8 | sigma 4.1, graphology 0.26; ~60 fps on 2,000 nodes with a GPU (agent-measured) | |
-| 4 | Remaining languages (Python, PHP, C, C++, C#), manifests, package graph | done | (next log line) | all 8 languages ingest; package graph + Packages view; checked against ast, Roslyn, gcc -MM, go list (agent-run) | |
-| 5 | Call graph extraction/resolution for all languages; calls view | pending | | |
+| 4 | Remaining languages (Python, PHP, C, C++, C#), manifests, package graph | done | 52c3f56 | all 8 languages ingest; package graph + Packages view; checked against ast, Roslyn, gcc -MM, go list (agent-run) | |
+| 5 | Call graph extraction/resolution for all languages; calls view | done | (next log line) | 229k call edges across 17 repos; Go recall 99.3–99.8% vs a go/types oracle (agent-run) | |
 | 6 | Built-in questions + Cypher console | pending | | |
 | 7 | Ask: natural language to Cypher (claude CLI default, Anthropic API alternative) | pending | | |
-| 8 | Polish: filters, layouts, README | pending | | |
+| 8 | Polish: filters, layouts, README with embedded screenshots | pending | | screenshots from public repos only (redis, hono, leveldb, fmt, cobra), stored in docs/screenshots/ |
 
 ## Log
 
@@ -37,3 +37,12 @@ Status values: pending, coding, in review, fixing, done.
   - Known gaps: PHP — same class name in several site dirs resolves to the nearest (marked ambiguous), 14% of portal64 imports unresolved (include paths not in the repo); C/C++ — Makefile `-I` flags and macro includes not read, some externals named after a header; C# — types reached only through members or `var` give no edge; Python — `importlib` ignored.
   - Checked: plm_ai shows its submodule as modified; its reflog shows that commit was checked out on 2026-12-22, so it predates this work.
   - For step 8: lists in the stats panel show full Go import paths while canvas labels strip the common prefix; repos ingested before step 4 (hono, GlowGrid, cobra, …) have no packages until re-ingested — add a re-analyse action.
+- 2026-12-28: step 4 committed (52c3f56); step 5 handed to Opus.
+- 2026-12-28: user asked for a README.md at the end with embedded screenshots showing what LangSpider can do. Planned for step 8; screenshots will be taken from public repos only so no private project names or paths end up in the repo.
+- 2026-12-28: step 5 reviewed (rebuild, tests, database spot-checks on cobra, screenshots); no blocking findings.
+  - Confidence levels: `exact` / `import` / `name`, shown in the UI as certain / likely / guess; the default hides guesses. A guess needs ≤ 3 candidates; names defined more than 8 times in an ecosystem are dropped; calls into external code are counted, not drawn.
+  - Agent-measured precision (seeded samples of 25 edges per class, judged by the agent reading source): exact and import 25/25 in every language sampled; guesses 18/25 (C#) to 25/25 (TypeScript, Python). Recall is only measured for Go.
+  - Largest ingests: plm_ai 24k functions in 5.3s, openpairing2 18.7k functions in 4.7s, redis 13k functions in 4.7s.
+  - Known gaps: C# and C++ overloads are not distinguished by argument type; interfaces with more than 3 implementers give no edge; minified JS is unreliable; tree-sitter parse errors can lose definitions (worst: redis 196 files, openpairing2 161).
+  - Added API: `view=calls` on `/graph`, function ids on `/neighbors` (depth ≤ 5) and `/details`, `GET /api/repos/{id}/search`.
+  - For step 8: in dense focus columns some labels run into the next column; saved focus links break when code moves (ids contain line:col).

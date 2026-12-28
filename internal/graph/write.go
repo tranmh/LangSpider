@@ -25,6 +25,52 @@ type File struct {
 	Language string
 	LOC      int
 	Package  PackageKey // the internal package that contains the file; may be empty
+	Calls    CallCounts
+}
+
+// CallCounts counts call sites by how they were resolved.
+type CallCounts struct {
+	Exact      int `json:"exact"`
+	Import     int `json:"import"`
+	Name       int `json:"name"`
+	External   int `json:"external"`   // calls of something outside of the repo
+	Unresolved int `json:"unresolved"` // the repo has functions of the name, but which one is meant is unknown
+}
+
+// Symbol is what functions and types have in common.
+type Symbol struct {
+	ID                 string // see schema
+	Name               string
+	QualifiedName      string
+	Kind               string // a lang.DefinitionKind, or resolve.ModuleKind
+	File               string
+	Package            string // name of the internal package
+	Language           string
+	StartLine, EndLine int
+}
+
+type Function struct {
+	Symbol
+	Type          string // id of the type it is a method of, or empty
+	LOC           int
+	ExternalCalls int
+}
+
+type Type struct{ Symbol }
+
+// Inheritance is an EXTENDS or IMPLEMENTS relationship between types.
+type Inheritance struct {
+	From, To   string
+	Implements bool
+}
+
+// Call is a CALLS relationship, unique per Caller and Callee.
+type Call struct {
+	Caller, Callee string
+	Count          int // call sites
+	Line           int // of the first one
+	Confidence     string
+	Candidates     int
 }
 
 // PackageKey identifies a package within a repo.
@@ -84,11 +130,16 @@ type Snapshot struct {
 	Uses         []PackageUse
 	Dependencies []PackageDependency
 	Declarations []PackageDeclaration
+	Functions    []Function
+	Types        []Type
+	Inheritances []Inheritance
+	Calls        []Call
 }
 
 // Rows returns the number of rows that ReplaceRepo reports as progress.
 func (s *Snapshot) Rows() int {
-	return len(s.Files) + len(s.Imports) + len(s.Packages) + len(s.Uses) + len(s.Dependencies) + len(s.Declarations)
+	return len(s.Files) + len(s.Imports) + len(s.Packages) + len(s.Uses) + len(s.Dependencies) + len(s.Declarations) +
+		len(s.Functions) + len(s.Types) + len(s.Inheritances) + len(s.Calls)
 }
 
 const (
@@ -119,7 +170,10 @@ func (c *Client) ReplaceRepo(ctx context.Context, s Snapshot, progress func(done
 		}}
 	})
 	files := rowsOf(s.Files, func(f File) row {
-		return row{"path": f.Path, "language": f.Language, "loc": f.LOC, "package": f.Package.Name, "packageLanguage": f.Package.Language}
+		return row{"path": f.Path, "language": f.Language, "loc": f.LOC, "package": f.Package.Name, "packageLanguage": f.Package.Language, "calls": row{
+			"callsExact": f.Calls.Exact, "callsImport": f.Calls.Import, "callsName": f.Calls.Name,
+			"callsExternal": f.Calls.External, "callsUnresolved": f.Calls.Unresolved,
+		}}
 	})
 	imports := rowsOf(s.Imports, func(e FileImport) row {
 		return row{"source": e.Source, "target": e.Target, "props": row{
@@ -136,6 +190,31 @@ func (c *Client) ReplaceRepo(ctx context.Context, s Snapshot, progress func(done
 	declarations := rowsOf(s.Declarations, func(d PackageDeclaration) row {
 		return row{"name": d.Package.Name, "language": d.Package.Language, "version": d.Version, "scope": d.Scope, "manifest": d.Manifest}
 	})
+	symbol := func(s Symbol) row {
+		return row{"name": s.Name, "qualifiedName": s.QualifiedName, "kind": s.Kind, "file": s.File, "package": s.Package,
+			"language": s.Language, "startLine": s.StartLine, "endLine": s.EndLine}
+	}
+	types := rowsOf(s.Types, func(t Type) row {
+		return row{"id": t.ID, "file": t.File, "props": symbol(t.Symbol)}
+	})
+	functions := rowsOf(s.Functions, func(f Function) row {
+		props := symbol(f.Symbol)
+		props["type"], props["loc"], props["externalCalls"] = f.Type, f.LOC, f.ExternalCalls
+		return row{"id": f.ID, "file": f.File, "type": f.Type, "props": props}
+	})
+	var extends, implements []row
+	for _, i := range s.Inheritances {
+		if r := (row{"from": i.From, "to": i.To}); i.Implements {
+			implements = append(implements, r)
+		} else {
+			extends = append(extends, r)
+		}
+	}
+	calls := rowsOf(s.Calls, func(e Call) row {
+		return row{"caller": e.Caller, "callee": e.Callee, "props": row{
+			"count": e.Count, "line": e.Line, "confidence": e.Confidence, "candidates": e.Candidates,
+		}}
+	})
 
 	done, total := 0, s.Rows()
 	// MERGE rather than CREATE: the driver may retry a transaction that did commit.
@@ -151,7 +230,7 @@ func (c *Client) ReplaceRepo(ctx context.Context, s Snapshot, progress func(done
 			MATCH (r:Repo {id: $repo})
 			UNWIND $rows AS row
 			MERGE (f:File {repo: $repo, path: row.path})
-			SET f.language = row.language, f.loc = row.loc, f.package = row.package
+			SET f.language = row.language, f.loc = row.loc, f.package = row.package, f += row.calls
 			MERGE (r)-[:CONTAINS]->(f)
 			WITH f, row
 			MATCH (p:Package {repo: $repo, name: row.package, language: row.packageLanguage})
@@ -180,6 +259,37 @@ func (c *Client) ReplaceRepo(ctx context.Context, s Snapshot, progress func(done
 			MATCH (p:Package {repo: $repo, name: row.name, language: row.language})
 			MERGE (r)-[d:DECLARES {manifest: row.manifest, scope: row.scope}]->(p)
 			SET d.version = row.version`, declarations},
+		{"types", `
+			UNWIND $rows AS row
+			MATCH (f:File {repo: $repo, path: row.file})
+			MERGE (t:Type {repo: $repo, id: row.id})
+			SET t += row.props
+			MERGE (f)-[:DEFINES]->(t)`, types},
+		{"functions", `
+			UNWIND $rows AS row
+			MATCH (f:File {repo: $repo, path: row.file})
+			MERGE (n:Function {repo: $repo, id: row.id})
+			SET n += row.props
+			MERGE (f)-[:DEFINES]->(n)
+			WITH n, row
+			MATCH (t:Type {repo: $repo, id: row.type})
+			MERGE (t)-[:HAS_METHOD]->(n)`, functions},
+		{"base types", `
+			UNWIND $rows AS row
+			MATCH (a:Type {repo: $repo, id: row.from})
+			MATCH (b:Type {repo: $repo, id: row.to})
+			MERGE (a)-[:EXTENDS]->(b)`, extends},
+		{"implemented types", `
+			UNWIND $rows AS row
+			MATCH (a:Type {repo: $repo, id: row.from})
+			MATCH (b:Type {repo: $repo, id: row.to})
+			MERGE (a)-[:IMPLEMENTS]->(b)`, implements},
+		{"calls", `
+			UNWIND $rows AS row
+			MATCH (a:Function {repo: $repo, id: row.caller})
+			MATCH (b:Function {repo: $repo, id: row.callee})
+			MERGE (a)-[e:CALLS]->(b)
+			SET e = row.props`, calls},
 	} {
 		for start := 0; start < len(step.rows); start += writeBatch {
 			batch := step.rows[start:min(start+writeBatch, len(step.rows))]

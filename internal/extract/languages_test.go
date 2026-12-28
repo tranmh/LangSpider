@@ -66,7 +66,7 @@ func TestDefinitionsAndReferences(t *testing.T) {
 		{"a.cs", `namespace A.B;
 			class C<T> : D<T>, I { struct S { E.F f; } G this[H h] => new J(); K? P { get; } T t; }
 			record struct R(L l); delegate M N(O[] o); enum Q { Z }`, "A.B",
-			"class A.B|C`1 struct A.B|C.S struct A.B|R delegate A.B|N enum A.B|Q",
+			"class A.B|C`1 struct A.B|C.S record A.B|R delegate A.B|N enum A.B|Q",
 			"D`1@A.B.C I@A.B.C E.F@A.B.C.S G@A.B.C H@A.B.C J@A.B.C K@A.B.C L@A.B.R M@A.B.N O@A.B.N"},
 		{"a.cs", `namespace A { namespace B { [X] class C { [Y(Z.V)] void M<U>(U u) where U : W { local.Call(); L.Call(); int local; } } } } class D {}`, "A.B",
 			"class A.B|C class |D", "X@A.B.C attribute Y@A.B.C attribute Z@A.B.C access W@A.B.C L@A.B.C access"},
@@ -83,6 +83,9 @@ func TestDefinitionsAndReferences(t *testing.T) {
 		facts := extractOne(t, tt.file, tt.src)
 		var definitions, references []string
 		for _, d := range facts.Definitions {
+			if d.Parent >= 0 && (d.Kind.IsFunction() || d.Accessor) {
+				continue // see TestDefinitions
+			}
 			s := fmt.Sprintf("%s %s|%s", d.Kind, d.Namespace, d.QualifiedName)
 			if d.Arity > 0 {
 				s += fmt.Sprintf("`%d", d.Arity)
@@ -111,6 +114,44 @@ func TestDefinitionsAndReferences(t *testing.T) {
 		}
 		if s := strings.Join(references, " "); s != tt.references {
 			t.Errorf("%s\n got  %q\n want %q (err %q)", tt.src, s, tt.references, facts.Err)
+		}
+	}
+}
+
+func TestDefinitions(t *testing.T) {
+	tests := []struct{ file, src, want string }{
+		{"a.go", "package a\ntype T struct{}\nfunc (t *T) M(a, b int, c ...string) {\n}\nfunc F[X any]() { _ = func() {} }\nfunc (L[K]) N() {}",
+			"struct T 2-2, method T.M 3-4 args 2-, function F 5-5 args 0-0, method L.N 6-6 args 0-0"},
+		{"a.ts", "export default function () {}\nclass A { constructor() {} static m(a, b?) {} p = () => 1 }\nconst o = { f() {}, g: (x) => x };\nlet h = function (...r) {};\n[1].map(() => 1);",
+			"function default 1-1 args 0-0, class A 2-2, constructor A.constructor 2-2 args 0-0, method A.m 2-2 args 1-2, method A.p 2-2 args 0-0, object o 3-3, method o.f 3-3 args 0-0, method o.g 3-3 args 1-1, function h 4-4 args 0-"},
+		{"a.py", "class A:\n    def __init__(self, a=1): pass\n    class B:\n        def f(self):\n            def g(*a): pass\n",
+			"class A 1-5, constructor A.__init__ 2-2 args 0-1, class A.B 3-5, method A.B.f 4-5 args 0-0, function A.B.f.g 5-5 args 0-"},
+		{"a.php", "<?php trait T { function m($a, $b = 1) {} }\nclass C { function __construct() {} static function s() {} }",
+			"trait T 1-1, method T.m 1-1 args 1-, class C 2-2, constructor C.__construct 2-2 args 0-, method C.s 2-2 args 0-"},
+		{"a.c", "int proto(int);\n#ifdef X\nint f(void) {\n#else\nint f(int a) {\n#endif\n  return 1;\n}\nLIB_API void (g)(int a, ...) {}\nstruct s { int x; };",
+			"function proto 1-1 args 1-1 declared, function f 3-8 args 0-0, function g 9-9 args 1-, struct s 10-10"},
+		{"a.cc", "namespace n { class API_X A : B { public: A(); ~A() {} int m(int a = 1) const; int v GUARDED_BY(mu); }; }\nn::A::A() {}\nint n::A::m(int a) const { return a; }",
+			"class A 1-1, constructor A::A 1-1 args 0-0 declared, method A::~A 1-1 args 0-0, method A::m 1-1 args 0-1 declared, constructor n::A::A 2-2 args 0-0, method n::A::m 3-3 args 1-1"},
+		{"a.cs", "namespace N; class C(int a) { C() : this(1) {} void M(int x, params int[] y) { void L() {} } int P => 1; }",
+			"class C 1-1, constructor C.C 1-1 args 0-0, method C.M 1-1 args 1-, function C.M.L 1-1 args 0-0, method C.P 1-1 args 0-0"},
+	}
+	for _, tt := range tests {
+		var got []string
+		for _, d := range extractOne(t, tt.file, tt.src).Definitions {
+			s := fmt.Sprintf("%s %s %d-%d", d.Kind, d.QualifiedName, d.StartLine, d.EndLine)
+			if d.Kind.IsFunction() {
+				s += fmt.Sprintf(" args %d-", d.MinArgs)
+				if d.MaxArgs >= 0 {
+					s += fmt.Sprint(d.MaxArgs)
+				}
+			}
+			if d.Declared {
+				s += " declared"
+			}
+			got = append(got, s)
+		}
+		if s := strings.Join(got, ", "); s != tt.want {
+			t.Errorf("%s\n got  %s\n want %s", tt.src, s, tt.want)
 		}
 	}
 }

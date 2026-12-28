@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/http/httptest"
 	"reflect"
@@ -20,6 +21,8 @@ type fakeGraph struct {
 	filter graph.FileFilter
 	pkgs   graph.PackageFilter
 	hood   graph.Neighborhood
+	calls  graph.CallFilter
+	search string
 }
 
 func (f *fakeGraph) Ping(context.Context) error { return nil }
@@ -60,6 +63,23 @@ func (f *fakeGraph) NodeDetails(_ context.Context, _, node string) (*graph.Detai
 	return &graph.Details{ImportedBy: 7}, nil
 }
 
+func (f *fakeGraph) CallGraph(_ context.Context, repo string, filter graph.CallFilter) (*graph.Graph, error) {
+	f.repo, f.calls = repo, filter
+	if repo == "missing" {
+		return nil, graph.ErrNotFound
+	}
+	return &graph.Graph{Nodes: []graph.Node{{ID: "function:a.go#T.M@3:1", Label: "M", Kind: "function", QualifiedName: "T.M", FunctionKind: "method", File: "a.go", StartLine: 3, EndLine: 5}},
+		Edges: []graph.Edge{{ID: "e", Kind: "calls", Count: 2, Line: 4, Confidence: "import", Candidates: 1}}}, nil
+}
+
+func (f *fakeGraph) Search(_ context.Context, repo, kind, text string, limit int) ([]graph.Node, error) {
+	f.search = fmt.Sprint(kind, " ", text, " ", limit)
+	if repo == "missing" {
+		return nil, graph.ErrNotFound
+	}
+	return []graph.Node{}, nil
+}
+
 func (f *fakeGraph) RepoStats(_ context.Context, repo string) (*graph.Stats, error) {
 	if repo == "missing" {
 		return nil, graph.ErrNotFound
@@ -67,7 +87,8 @@ func (f *fakeGraph) RepoStats(_ context.Context, repo string) (*graph.Stats, err
 	return &graph.Stats{Files: 1, LOC: 9, ImportEdges: 2, Languages: []graph.LanguageStats{{Name: "go", Files: 1, LOC: 9}},
 		Directories:  []graph.DirectoryStats{{Path: "a", Files: 1, ImportedBy: 2}},
 		Packages:     graph.PackageStats{PackageCounts: graph.PackageCounts{Internal: 1}, Languages: []graph.PackageLanguageStats{}},
-		Dependencies: []graph.DeclaredDependency{{ID: "package:go:x", Name: "x", Language: "go", Version: "v1", Scope: "runtime", Manifest: "go.mod", Used: true}}}, nil
+		Dependencies: []graph.DeclaredDependency{{ID: "package:go:x", Name: "x", Language: "go", Version: "v1", Scope: "runtime", Manifest: "go.mod", Used: true}},
+		Functions:    4, Types: 2, CallEdges: graph.CallEdgeCounts{Exact: 3, Import: 2, Name: 1}, CallSites: graph.CallCounts{Exact: 5, Import: 4, Name: 3, External: 2, Unresolved: 1}}, nil
 }
 
 type fakeIngester struct {
@@ -116,7 +137,20 @@ func TestRepoRoutes(t *testing.T) {
 		{"DELETE", "/api/repos/other", "", 404, `{"error":"repo not found"}`},
 		{"GET", "/api/repos/other/events", "", 404, `no ingest`},
 		{"GET", "/api/repos/a-1/graph", "", 200, `{"nodes":[],"edges":[],"total":{"nodes":0,"edges":0},"truncated":false}`},
-		{"GET", "/api/repos/a-1/graph?view=calls", "", 400, `unknown view`},
+		{"GET", "/api/repos/a-1/graph?view=nope", "", 400, `unknown view`},
+		{"GET", "/api/repos/a-1/graph?view=calls", "", 200, `"qualifiedName":"T.M","functionKind":"method","file":"a.go","startLine":3,"endLine":5}]`},
+		{"GET", "/api/repos/a-1/graph?view=calls", "", 200, `"kind":"calls","count":2,"line":4,"confidence":"import","candidates":1}]`},
+		{"GET", "/api/repos/a-1/graph?view=calls&minConfidence=sure", "", 400, `minConfidence must be`},
+		{"GET", "/api/repos/a-1/graph?view=calls&limit=0", "", 400, `limit`},
+		{"GET", "/api/repos/missing/graph?view=calls", "", 404, `repo not found`},
+		{"GET", "/api/repos/a-1/neighbors?node=function:a.go%23f@1:1&depth=6", "", 400, `between 1 and 5`},
+		{"GET", "/api/repos/a-1/neighbors?node=function:a.go%23f@1:1&minConfidence=x", "", 400, `minConfidence must be`},
+		{"GET", "/api/repos/a-1/details?node=type:a.go%23T", "", 200, `"importedBy":7`},
+		{"GET", "/api/repos/a-1/search?q=x", "", 200, `{"nodes":[]}`},
+		{"GET", "/api/repos/a-1/search?q=+", "", 400, `q must not`},
+		{"GET", "/api/repos/a-1/search?q=x&kind=repo", "", 400, `kind must be`},
+		{"GET", "/api/repos/a-1/search?q=x&limit=x", "", 400, `limit`},
+		{"GET", "/api/repos/missing/search?q=x", "", 404, `repo not found`},
 		{"GET", "/api/repos/a-1/graph?view=packages", "", 200, `"kind":"package","language":"","path":"","loc":0,"inDegree":0,"outDegree":0,"external":true,"files":2}`},
 		{"GET", "/api/repos/a-1/graph?view=packages", "", 200, `"kind":"depends_on","weight":3,"files":1}]`},
 		{"GET", "/api/repos/a-1/graph?view=packages&external=1", "", 400, `external must be`},
@@ -132,7 +166,7 @@ func TestRepoRoutes(t *testing.T) {
 		{"GET", "/api/repos/a-1/neighbors?node=package:go", "", 400, `node must be`},
 		{"GET", "/api/repos/a-1/neighbors?node=package:go:", "", 400, `node must be`},
 		{"GET", "/api/repos/a-1/neighbors?node=package:go:a.b/c", "", 200, `{"nodes":[]`},
-		{"GET", "/api/repos/a-1/details?node=package:go:a.b/c", "", 200, `{"importedBy":7}`},
+		{"GET", "/api/repos/a-1/details?node=package:go:a.b/c", "", 200, `"importedBy":7`},
 		{"GET", "/api/repos/a-1/details", "", 400, `node must be`},
 		{"GET", "/api/repos/a-1/details?node=file:missing.go", "", 404, `node not found`},
 		{"GET", "/api/repos/a-1/neighbors?node=file:a.go&depth=4", "", 400, `depth must be`},
@@ -142,7 +176,8 @@ func TestRepoRoutes(t *testing.T) {
 		{"GET", "/api/repos/a-1/neighbors?node=file:missing.go", "", 404, `{"error":"node not found"}`},
 		{"GET", "/api/repos/a-1/stats", "", 200, `{"files":1,"loc":9,"importEdges":2,"languages":[{"name":"go","files":1,"loc":9}],"directories":[{"path":"a","files":1,"importedBy":2}],` +
 			`"packages":{"internal":1,"external":0,"builtin":0,"dependencies":0,"languages":[]},` +
-			`"dependencies":[{"id":"package:go:x","name":"x","language":"go","version":"v1","scope":"runtime","manifest":"go.mod","used":true}]}`},
+			`"dependencies":[{"id":"package:go:x","name":"x","language":"go","version":"v1","scope":"runtime","manifest":"go.mod","used":true}],` +
+			`"functions":4,"types":2,"callEdges":{"exact":3,"import":2,"name":1},"callSites":{"exact":5,"import":4,"name":3,"external":2,"unresolved":1}}`},
 		{"GET", "/api/repos/missing/stats", "", 404, `{"error":"repo not found"}`},
 	}
 	h := newHandler(&fakeGraph{}, fakeIngester{}, fstest.MapFS{})
@@ -187,15 +222,45 @@ func TestPackageFilter(t *testing.T) {
 
 func TestNeighborParams(t *testing.T) {
 	for query, want := range map[string]graph.Neighborhood{
-		"node=file:a%2Fb.go":                                {Node: "file:a/b.go", Depth: 1, Direction: graph.Both, Limit: 2000},
-		"node=file:a:b.go&depth=3&direction=in&limit=7":     {Node: "file:a:b.go", Depth: 3, Direction: graph.In, Limit: 7},
-		"node=package:go:a%2Fb":                             {Node: "package:go:a/b", Depth: 1, Direction: graph.Both, Limit: 2000},
-		"node=file:a.go&depth=2&direction=out&limit=999999": {Node: "file:a.go", Depth: 2, Direction: graph.Out, Limit: 10000},
+		"node=file:a%2Fb.go":                                    {Node: "file:a/b.go", Depth: 1, Direction: graph.Both, Limit: 2000, MinConfidence: "import"},
+		"node=file:a:b.go&depth=3&direction=in&limit=7":         {Node: "file:a:b.go", Depth: 3, Direction: graph.In, Limit: 7, MinConfidence: "import"},
+		"node=package:go:a%2Fb":                                 {Node: "package:go:a/b", Depth: 1, Direction: graph.Both, Limit: 2000, MinConfidence: "import"},
+		"node=file:a.go&depth=2&direction=out&limit=999999":     {Node: "file:a.go", Depth: 2, Direction: graph.Out, Limit: 10000, MinConfidence: "import"},
+		"node=function:a.go%23f@1:1&depth=5&minConfidence=name": {Node: "function:a.go#f@1:1", Depth: 5, Direction: graph.Both, Limit: 2000, MinConfidence: "name"},
 	} {
 		db := &fakeGraph{}
 		newHandler(db, nil, fstest.MapFS{}).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", "/api/repos/r/neighbors?"+query, nil))
 		if db.repo != "r" || db.hood != want {
 			t.Errorf("%q: got %q %+v, want %+v", query, db.repo, db.hood, want)
+		}
+	}
+}
+
+func TestCallFilter(t *testing.T) {
+	for query, want := range map[string]graph.CallFilter{
+		"": {MinConfidence: "import", Limit: 2000},
+		"&lang=go,php&pathPrefix=a/&file=a/b.go&minConfidence=exact&limit=9": {Languages: []string{"go", "php"}, PathPrefix: "a/", File: "a/b.go", MinConfidence: "exact", Limit: 9},
+		"&package=javascript:web/lib":                                        {Package: "web/lib", PackageLanguages: []string{"javascript", "typescript"}, MinConfidence: "import", Limit: 2000},
+		"&package=a:b&minConfidence=name":                                    {Package: "a:b", MinConfidence: "name", Limit: 2000},
+	} {
+		db := &fakeGraph{}
+		newHandler(db, nil, fstest.MapFS{}).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", "/api/repos/r/graph?view=calls"+query, nil))
+		if db.repo != "r" || !reflect.DeepEqual(db.calls, want) {
+			t.Errorf("%q: got %q %+v, want %+v", query, db.repo, db.calls, want)
+		}
+	}
+}
+
+func TestSearchParams(t *testing.T) {
+	for query, want := range map[string]string{
+		"q=+Foo+":                     "function Foo 20",
+		"q=a%2Fb&kind=file&limit=999": "file a/b 200",
+		"q=x&kind=package&limit=3":    "package x 3",
+	} {
+		db := &fakeGraph{}
+		newHandler(db, nil, fstest.MapFS{}).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", "/api/repos/r/search?"+query, nil))
+		if db.search != want {
+			t.Errorf("%q: got %q, want %q", query, db.search, want)
 		}
 	}
 }

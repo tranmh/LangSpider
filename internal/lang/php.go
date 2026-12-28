@@ -17,8 +17,8 @@ func (php) Extensions() []string            { return []string{".php"} }
 func (php) Grammar(string) *sitter.Language { return phpGrammar }
 func (php) Query() string                   { return "" }
 
-// Visit walks the whole file at once, as most facts depend on the namespace
-// they are in.
+// Visit collects the uses, includes and class references. It walks the whole
+// file at once, as most of them depend on the namespace they are in.
 func (php) Visit(_ string, node *sitter.Node, src []byte, facts *FileFacts) {
 	v := phpVisitor{walker: walker{cursor: node.Walk(), src: src}, facts: facts, seen: map[Reference]bool{}}
 	defer v.cursor.Close()
@@ -29,8 +29,6 @@ type phpVisitor struct {
 	walker
 	facts     *FileFacts
 	namespace string
-	owner     string // enclosing class
-	inside    bool   // a function or class body, where functions are not top-level
 	seen      map[Reference]bool
 }
 
@@ -43,15 +41,6 @@ var phpTypeKinds = map[string]DefinitionKind{
 
 func (v *phpVisitor) visit(n *sitter.Node, field string) {
 	switch kind := n.Kind(); kind {
-	case "ERROR":
-		// The grammar rejects old PHP inside of a class by giving up on the
-		// class, whose keyword and name are then loose children of the error.
-		siblings := children(n)
-		for i := range siblings[:max(0, len(siblings)-1)] {
-			if k := siblings[i].Kind(); siblings[i+1].Kind() == "name" && phpTypeKinds[k+"_declaration"] != "" {
-				v.define(&siblings[i], phpTypeKinds[k+"_declaration"], text(&siblings[i+1], v.src))
-			}
-		}
 	case "namespace_definition":
 		name := ""
 		if nameNode := n.ChildByFieldName("name"); nameNode != nil {
@@ -69,27 +58,6 @@ func (v *phpVisitor) visit(n *sitter.Node, field string) {
 		return
 	case "namespace_use_declaration":
 		v.use(n)
-		return
-	case "class_declaration", "interface_declaration", "trait_declaration", "enum_declaration":
-		nameNode := n.ChildByFieldName("name")
-		if nameNode == nil {
-			break
-		}
-		name := text(nameNode, v.src)
-		v.define(n, phpTypeKinds[kind], name)
-		outer, inside := v.owner, v.inside
-		v.owner, v.inside = name, true
-		v.children(v.visit)
-		v.owner, v.inside = outer, inside
-		return
-	case "function_definition":
-		if nameNode := n.ChildByFieldName("name"); nameNode != nil && !v.inside {
-			v.define(n, DefFunction, text(nameNode, v.src))
-		}
-		inside := v.inside
-		v.inside = true
-		v.children(v.visit)
-		v.inside = inside
 		return
 	case "include_expression", "include_once_expression", "require_expression", "require_once_expression":
 		if n.NamedChildCount() > 0 {
@@ -121,15 +89,6 @@ func (v *phpVisitor) visit(n *sitter.Node, field string) {
 		}
 	}
 	v.children(v.visit)
-}
-
-func (v *phpVisitor) define(n *sitter.Node, kind DefinitionKind, name string) {
-	start := n.StartPosition()
-	d := Definition{
-		Kind: kind, Name: name, QualifiedName: name, Namespace: v.namespace,
-		StartLine: int(start.Row) + 1, StartCol: int(start.Column) + 1, EndLine: int(n.EndPosition().Row) + 1,
-	}
-	v.facts.Definitions = append(v.facts.Definitions, d)
 }
 
 // reference records a class name; other nodes, such as variables, are ignored.

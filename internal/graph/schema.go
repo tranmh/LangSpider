@@ -19,12 +19,34 @@ import (
 //	Function  repo, id              id is "<path>#<qualifiedName>@<line>:<col>" of the definition
 //	Type      repo, id              id is "<path>#<qualifiedName>", path being the defining file
 //
+// In C++ the qualifiedName in an id has the namespace in front, and in C# an id
+// of a generic type ends in "`<n>", its number of type parameters. The calls
+// that a file makes outside of any function belong to a Function of kind
+// "module" with the qualifiedName "<module>", which only exists if there are any.
+//
 // Package.language is the ecosystem (lang.Ecosystem): "javascript" also for
 // TypeScript and "c" also for C++. Which name a package has is described in
 // internal/packages.
 //
 // A type reopened across files (C# partial classes, C++ namespaces) is a single
 // node: its id uses the first defining file in path order.
+//
+// Relationships between these, besides the ones between files and packages:
+//
+//	(File)-[:DEFINES]->(Function|Type)
+//	(Type)-[:HAS_METHOD]->(Function)
+//	(Type)-[:EXTENDS|IMPLEMENTS]->(Type)
+//	(Function)-[:CALLS {count, line, confidence, candidates}]->(Function)
+//
+// There is one CALLS per caller and callee: count is the number of call sites and
+// line the first of them. confidence is a resolve.Confidence. With candidates
+// above one a call site reaches one of so many functions, and each has an edge.
+// The call sites that lead nowhere are counted: those that call something from
+// outside of the repo in Function.externalCalls, and all of a file, by outcome,
+// in the File.calls* properties.
+//
+// Function.package and Type.package are names of internal packages; their
+// ecosystem follows from language.
 //
 // repo is always Repo.id. A uniqueness constraint ignores nodes that lack one
 // of its properties, so writers must set every key property.
@@ -45,6 +67,10 @@ var schema = []string{
 	`CREATE INDEX package_repo IF NOT EXISTS FOR (n:Package) ON (n.repo)`,
 	`CREATE INDEX function_repo IF NOT EXISTS FOR (n:Function) ON (n.repo)`,
 	`CREATE INDEX type_repo IF NOT EXISTS FOR (n:Type) ON (n.repo)`,
+
+	`CREATE INDEX function_file IF NOT EXISTS FOR (n:Function) ON (n.repo, n.file)`,
+	`CREATE INDEX function_package IF NOT EXISTS FOR (n:Function) ON (n.repo, n.package)`,
+	`CREATE INDEX type_file IF NOT EXISTS FOR (n:Type) ON (n.repo, n.file)`,
 
 	`CREATE INDEX repo_name IF NOT EXISTS FOR (n:Repo) ON (n.name)`,
 	`CREATE INDEX package_name IF NOT EXISTS FOR (n:Package) ON (n.name)`,

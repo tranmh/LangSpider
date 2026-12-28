@@ -16,8 +16,8 @@ func (csharp) Extensions() []string            { return []string{".cs"} }
 func (csharp) Grammar(string) *sitter.Language { return csharpGrammar }
 func (csharp) Query() string                   { return "" }
 
-// Visit walks the whole file at once, as the meaning of a name depends on the
-// namespace and the types around it.
+// Visit collects the usings and type references. It walks the whole file at once,
+// as the meaning of a name depends on the namespace and the types around it.
 func (csharp) Visit(_ string, node *sitter.Node, src []byte, facts *FileFacts) {
 	v := csVisitor{
 		walker: walker{cursor: node.Walk(), src: src}, facts: facts,
@@ -92,7 +92,10 @@ func (v *csVisitor) visit(n *sitter.Node, field, parent string) {
 			break
 		}
 		outer := v.types
-		v.types = v.define(n, text(name, v.src))
+		v.types = dotted(outer, text(name, v.src))
+		if v.facts.Package == "" {
+			v.facts.Package = v.namespace
+		}
 		v.children(func(c *sitter.Node, f string) {
 			if f != "name" {
 				v.visit(c, f, kind)
@@ -225,30 +228,6 @@ func (v *csVisitor) refer(r Reference, n *sitter.Node) {
 		r.Line = line(n)
 		v.facts.References = append(v.facts.References, r)
 	}
-}
-
-// define records a type and returns its name within the namespace.
-func (v *csVisitor) define(n *sitter.Node, name string) string {
-	start := n.StartPosition()
-	d := Definition{
-		Kind: csTypeKinds[n.Kind()], Name: name, QualifiedName: dotted(v.types, name), Namespace: v.namespace, Owner: v.types,
-		StartLine: int(start.Row) + 1, StartCol: int(start.Column) + 1, EndLine: int(n.EndPosition().Row) + 1,
-	}
-	if n.Kind() == "record_declaration" && childOfKind(n, "struct") != nil {
-		d.Kind = DefStruct
-	}
-	params := childOfKind(n, "type_parameter_list")
-	if params == nil {
-		params = n.ChildByFieldName("type_parameters")
-	}
-	if params != nil {
-		d.Arity = int(params.NamedChildCount())
-	}
-	if v.facts.Package == "" {
-		v.facts.Package = v.namespace
-	}
-	v.facts.Definitions = append(v.facts.Definitions, d)
-	return d.QualifiedName
 }
 
 func (v *csVisitor) using(n *sitter.Node) {

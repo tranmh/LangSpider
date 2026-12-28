@@ -10,21 +10,33 @@ export type Repo = {
 };
 
 export type GraphNode = {
-  id: string; // "file:<path>" or "package:<language>:<name>"
-  label: string; // file name, or the full name of a package
-  kind: "file" | "package";
+  id: string; // "file:<path>", "package:<language>:<name>", "function:…" or "type:…"
+  label: string; // file name, full name of a package, or bare name of a function or type
+  kind: "file" | "package" | "function" | "type";
   language: string; // of a package its ecosystem, see ecosystemOf
-  path: string; // empty for packages
+  path: string; // of the file, also for functions and types; empty for packages
   loc: number;
   inDegree: number; // in the whole repo, not only in this view
   outDegree: number;
-  package?: string; // of a file: the name of its package
+  package?: string; // the name of the package that contains it
   // Packages only
   external?: boolean;
   builtin?: boolean; // standard library or platform, also external
   version?: string;
   files?: number;
+  // Functions and types only
+  qualifiedName?: string;
+  functionKind?: "function" | "method" | "constructor" | "module"; // module: calls outside of any function
+  typeKind?: string;
+  file?: string;
+  startLine?: number;
+  endLine?: number;
+  type?: string; // id of the type that a method belongs to
+  externalCalls?: number;
 };
+
+/** How sure it is that a call reaches a function; see internal/resolve. */
+export type Confidence = "exact" | "import" | "name";
 
 export type GraphEdge = {
   id: string;
@@ -41,6 +53,9 @@ export type GraphEdge = {
   // Between packages
   weight?: number; // number of imports
   files?: number; // that contain them
+  // Between functions, with count and line
+  confidence?: Confidence;
+  candidates?: number; // functions that the call may reach
 };
 
 export type Graph = {
@@ -76,17 +91,39 @@ export type Stats = {
   directories: DirectoryStats[];
   packages: PackageCounts & { dependencies: number; languages: (PackageCounts & { name: string })[] };
   dependencies: DeclaredDependency[];
+  functions: number;
+  types: number;
+  callEdges: Record<Confidence, number>;
+  callSites: CallCounts;
 };
+
+export type CallCounts = Record<Confidence | "external" | "unresolved", number>;
 
 export type FileCount = { path: string; count: number };
 
+/** The other end of a call. */
+export type CalledNode = GraphNode & Required<Pick<GraphEdge, "count" | "line" | "confidence" | "candidates">>;
+
 /** What the details panel shows beyond the neighbours of a node. */
 export type Details = {
+  node: GraphNode;
   packages?: (GraphNode & { count: number })[]; // of a file: the external packages it uses
   files?: FileCount[]; // of a package: its files with their lines
   importers?: FileCount[]; // the files elsewhere that import it most
   importedBy?: number; // all of them
   dependencies?: Record<string, FileCount[]>; // by package, the files that import it most
+  calls?: CallCounts; // in a file or package
+  functions?: GraphNode[]; // of a file, or the methods of a type
+  types?: GraphNode[]; // of a file
+  // Of a function: the first ones, whatever the confidence.
+  callers?: CalledNode[];
+  callees?: CalledNode[];
+  totalCallers?: number;
+  totalCallees?: number;
+  type?: GraphNode;
+  // Of a type
+  bases?: GraphNode[];
+  subtypes?: GraphNode[];
 };
 
 export type Health = {
@@ -104,6 +141,8 @@ export type IngestSummary = {
   unresolved: number;
   packages: number;
   externalPackages: number;
+  functions: number;
+  callEdges: Record<Confidence, number>;
   parseErrors: number;
   durationMs: number;
 };
@@ -146,7 +185,22 @@ const repoPath = (id: string) => `/api/repos/${encodeURIComponent(id)}`;
 
 export type GraphQuery =
   | { view: "files"; languages: string[]; pathPrefix: string; limit: number }
-  | { view: "packages"; languages: string[]; external: boolean; builtin: boolean; limit: number };
+  | { view: "packages"; languages: string[]; external: boolean; builtin: boolean; limit: number }
+  | { view: "calls"; focus: string; depth: number; direction: Direction; confidence: Confidence; limit: number }
+  | {
+      view: "calls";
+      focus?: undefined;
+      languages: string[];
+      pathPrefix: string;
+      file: string;
+      package: string;
+      confidence: Confidence;
+      limit: number;
+    };
+
+export type Direction = "in" | "out" | "both";
+
+type NeighborQuery = { depth?: number; direction?: Direction; limit: number; confidence?: Confidence };
 
 export const api = {
   health: () => request<Health>("/api/health"),
@@ -161,17 +215,29 @@ export const api = {
   eventsUrl: (id: string) => `${repoPath(id)}/events`,
   stats: (id: string, signal?: AbortSignal) => request<Stats>(`${repoPath(id)}/stats`, { signal }),
   graph: (id: string, q: GraphQuery, signal?: AbortSignal) => {
+    if (q.view === "calls" && q.focus) return api.neighbors(id, q.focus, q, signal);
     const params = new URLSearchParams({ view: q.view, limit: String(q.limit) });
-    if (q.languages.length) params.set("lang", q.languages.join(","));
+    if ("languages" in q && q.languages.length) params.set("lang", q.languages.join(","));
+    if ("pathPrefix" in q && q.pathPrefix) params.set("pathPrefix", q.pathPrefix);
+    if (q.view === "calls" && q.focus === undefined) {
+      params.set("minConfidence", q.confidence);
+      if (q.file) params.set("file", q.file);
+      if (q.package) params.set("package", q.package);
+    }
     if (q.view === "packages") {
       params.set("external", String(q.external));
       params.set("builtin", String(q.builtin));
-    } else if (q.pathPrefix) params.set("pathPrefix", q.pathPrefix);
+    }
     return request<Graph>(`${repoPath(id)}/graph?${params}`, { signal });
   },
-  neighbors: (id: string, node: string, limit: number, signal?: AbortSignal) => {
-    const params = new URLSearchParams({ node, depth: "1", direction: "both", limit: String(limit) });
+  neighbors: (id: string, node: string, q: NeighborQuery, signal?: AbortSignal) => {
+    const { depth = 1, direction = "both", limit, confidence = "import" } = q;
+    const params = new URLSearchParams({ node, depth: String(depth), direction, limit: String(limit), minConfidence: confidence });
     return request<Graph>(`${repoPath(id)}/neighbors?${params}`, { signal });
+  },
+  search: async (id: string, kind: "file" | "package" | "function", q: string, limit: number, signal?: AbortSignal) => {
+    const params = new URLSearchParams({ kind, q, limit: String(limit) });
+    return (await request<{ nodes: GraphNode[] }>(`${repoPath(id)}/search?${params}`, { signal })).nodes;
   },
   details: (id: string, node: string, signal?: AbortSignal) =>
     request<Details>(`${repoPath(id)}/details?${new URLSearchParams({ node })}`, { signal }),

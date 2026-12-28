@@ -36,6 +36,89 @@ export function initialPositions(g: LoadedGraph): Map<string, Point> {
   return positions;
 }
 
+const LEVEL_WIDTH = 250;
+const COLUMN_WIDTH = 210; // leaves room for labels
+const ROW_HEIGHT = 26;
+
+/**
+ * Callers of a function to its left and callees to its right, a column for each
+ * step away from it, so that calls read from left to right. Long columns are
+ * broken into several.
+ */
+export function layeredPositions(g: LoadedGraph, root: string): Map<string, Point> {
+  const [callees, callers] = [new Map<string, string[]>(), new Map<string, string[]>()];
+  for (const { source, target } of g.edges.values()) {
+    callees.set(source, [...(callees.get(source) ?? []), target]);
+    callers.set(target, [...(callers.get(target) ?? []), source]);
+  }
+  const level = new Map([[root, 0]]);
+  let sides = [
+    { links: callees, step: 1, front: [root] },
+    { links: callers, step: -1, front: [root] },
+  ];
+  for (let distance = 1; sides.length > 0; distance++) {
+    for (const side of sides) {
+      const next = side.front.flatMap((id) => side.links.get(id) ?? []).filter((id) => !level.has(id));
+      side.front = [...new Set(next)];
+      for (const id of side.front) level.set(id, distance * side.step);
+    }
+    sides = sides.filter((s) => s.front.length > 0);
+  }
+  const columns = new Map<number, string[]>();
+  // The limit may drop a node that is the only link to others; those have no level.
+  for (const id of g.nodes.keys()) if (level.has(id)) columns.set(level.get(id)!, [...(columns.get(level.get(id)!) ?? []), id]);
+
+  // Each node near the middle of those it is linked to one step closer to the root.
+  const order = new Map([[root, 0]]);
+  for (const l of [...columns.keys()].sort((a, b) => Math.abs(a) - Math.abs(b))) {
+    if (l === 0) continue;
+    const ids = columns.get(l)!;
+    const towards = l > 0 ? callers : callees;
+    const middle = new Map(
+      ids.map((id) => {
+        const near = (towards.get(id) ?? []).filter((n) => level.get(n) === l - Math.sign(l)).map((n) => order.get(n)!);
+        return [id, near.reduce((a, b) => a + b, 0) / near.length];
+      }),
+    );
+    const name = (id: string) => g.nodes.get(id)!.path + id;
+    ids.sort((a, b) => middle.get(a)! - middle.get(b)! || name(a).localeCompare(name(b)));
+    ids.forEach((id, i) => order.set(id, i - (ids.length - 1) / 2));
+  }
+
+  // As many rows as make the picture about as wide as it is high.
+  const width = (rows: number) =>
+    [...columns.values()].reduce((sum, ids) => sum + LEVEL_WIDTH + (Math.ceil(ids.length / rows) - 1) * COLUMN_WIDTH, 0);
+  let rows = 16;
+  while (width(rows) > 1.35 * rows * ROW_HEIGHT && rows < g.nodes.size) rows += 2;
+
+  const highest = Math.max(...[...columns.values()].map((ids) => Math.min(ids.length, rows)));
+  const rowHeight = Math.min(2.5 * ROW_HEIGHT, Math.max(ROW_HEIGHT, width(rows) / 1.35 / highest));
+
+  const positions = new Map<string, Point>();
+  const place = (levels: number[]) => {
+    let x = 0;
+    for (const l of levels) {
+      const ids = columns.get(l)!;
+      const parts = Math.ceil(ids.length / rows);
+      const height = Math.ceil(ids.length / parts);
+      x += Math.sign(l) * LEVEL_WIDTH;
+      ids.forEach((id, i) => {
+        const part = i % parts; // neighbours in order stay close
+        const row = Math.floor(i / parts) - (height - 1) / 2 + part / parts;
+        positions.set(id, { x: x + Math.sign(l) * part * COLUMN_WIDTH, y: -row * rowHeight });
+      });
+      x += Math.sign(l) * (parts - 1) * COLUMN_WIDTH;
+    }
+  };
+  const levels = [...columns.keys()];
+  positions.set(root, { x: 0, y: 0 });
+  place(levels.filter((l) => l > 0).sort((a, b) => a - b));
+  place(levels.filter((l) => l < 0).sort((a, b) => b - a));
+  const rest = [...g.nodes.values()].filter((n) => !positions.has(n.id));
+  shelfPositions(rest, positions);
+  return positions;
+}
+
 export function boundingBox(points: Iterable<Point>) {
   const box = { x1: Infinity, x2: -Infinity, y1: Infinity, y2: -Infinity };
   for (const p of points) {

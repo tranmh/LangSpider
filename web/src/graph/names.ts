@@ -4,15 +4,29 @@ import type { GraphNode } from "../api";
 // named after their directory, so a slash counts in every language.
 const separators: Record<string, RegExp> = { csharp: /[./]/, python: /[./]/, php: /[\\/]/ };
 
-type Named = Pick<GraphNode, "kind" | "label" | "path" | "language">;
+type Named = Pick<GraphNode, "kind" | "label" | "path" | "language" | "qualifiedName" | "functionKind">;
 
-/** The path of a file or the full name of a package. */
-export const fullName = (n: Named) => n.path || n.label;
+/** The path of a file, the full name of a package, or the qualified name of a function or type. */
+export const fullName = (n: Named) => (n.kind === "function" || n.kind === "type" ? symbolName(n) : n.path || n.label);
+
+/** Code outside of any function goes by its file. */
+const symbolName = (n: Named) => (n.functionKind === "module" ? fileName(n.path) : n.qualifiedName || n.label);
+
+/** With its directory, as a dozen files may be called "index.ts". */
+export const fileName = (path: string) => path.split("/").slice(-2).join("/");
+
+/** The qualified name in the id of a function or type, for when its node is not at hand. */
+export function nameInId(id: string): string {
+  const [path, symbol = ""] = id.split("#");
+  const name = symbol.replace(/@\d+:\d+$/, "");
+  return name === "<module>" ? fileName(path.replace("function:", "")) : name;
+}
 
 /** Splits a full name before its last part, which is what readers look for. */
 export function splitName(n: Named): [parent: string, name: string] {
   const name = fullName(n);
-  const separator = (n.kind === "package" && separators[n.language]) || /\//;
+  if (n.functionKind === "module") return ["", name];
+  const separator = n.kind === "function" || n.kind === "type" ? /[.:\\]/ : (n.kind === "package" && separators[n.language]) || /\//;
   for (let i = name.length - 2; i > 0; i--) if (separator.test(name[i])) return [name.slice(0, i + 1), name.slice(i + 1)];
   return ["", name];
 }
@@ -74,16 +88,35 @@ export class PackageNames {
   }
 }
 
+const MAX_FUNCTION_LABEL = 30;
+
+/** The function with the type that it belongs to, unless that takes too much room. Names of tests can be whole sentences. */
+function functionLabel(n: GraphNode): string {
+  const [parent, name] = splitName(n);
+  const end = parent.search(/[.:\\]+$/);
+  const above = parent && splitName({ ...n, qualifiedName: parent.slice(0, end) })[1] + parent.slice(end);
+  if (above.length + name.length <= MAX_FUNCTION_LABEL) return above + name;
+  return name.length <= MAX_FUNCTION_LABEL ? name : name.slice(0, MAX_FUNCTION_LABEL - 1) + "…";
+}
+
 /** What the canvas shows next to each node. */
 export function canvasLabels(nodes: Map<string, GraphNode>): Map<string, string> {
   const names = new PackageNames(nodes.values());
   const uses = new Map<string, number>();
-  for (const n of nodes.values()) uses.set(n.label, (uses.get(n.label) ?? 0) + 1);
+  const functions = new Map<string, string>();
+  for (const n of nodes.values()) {
+    const label = n.kind === "function" ? functionLabel(n) : n.label;
+    if (n.kind === "function") functions.set(n.id, label);
+    uses.set(label, (uses.get(label) ?? 0) + 1);
+  }
   return new Map(
     [...nodes.values()].map((n) => {
       if (n.kind === "package") return [n.id, names.label(n)];
+      const label = functions.get(n.id);
+      if (label && n.functionKind === "module") return [n.id, label];
+      if (label) return [n.id, uses.get(label)! > 1 ? `${label} · ${n.path.split("/").at(-1)}` : label];
       // A dozen "index.ts" labels are of no use without their directory.
-      return [n.id, uses.get(n.label)! > 1 ? n.path.split("/").slice(-2).join("/") : n.label];
+      return [n.id, uses.get(n.label)! > 1 ? fileName(n.path) : n.label];
     }),
   );
 }

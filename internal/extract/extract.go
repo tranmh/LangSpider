@@ -122,6 +122,9 @@ func (w *worker) file(path string, read func(string) ([]byte, error)) (facts lan
 		facts.Err = err.Error()
 		return facts
 	}
+	if p, ok := l.(lang.Preparer); ok {
+		src = p.Prepare(src)
+	}
 	tree := w.parser.Parse(src, nil)
 	if tree == nil {
 		facts.Err = "parse failed"
@@ -135,6 +138,7 @@ func (w *worker) file(path string, read func(string) ([]byte, error)) (facts lan
 	}
 	if query == nil {
 		l.Visit("", root, src, &facts)
+		lang.Code(l, root, src, &facts)
 		return facts
 	}
 	names := query.CaptureNames()
@@ -146,6 +150,7 @@ func (w *worker) file(path string, read func(string) ([]byte, error)) (facts lan
 			}
 		}
 	}
+	lang.Code(l, root, src, &facts)
 	return facts
 }
 

@@ -28,7 +28,14 @@ type Language interface {
 	Query() string
 	// Visit handles one capture of a query match and adds to facts. Matches
 	// arrive in source order. Capture names starting with "_" are not visited.
+	// This is for imports; Code extracts definitions and calls.
 	Visit(capture string, node *sitter.Node, src []byte, facts *FileFacts)
+}
+
+// Preparer is implemented by languages that change a source before it is parsed.
+// The result must have the same length and line breaks.
+type Preparer interface {
+	Prepare(src []byte) []byte
 }
 
 var all = []Language{golang{}, javascript{}, typescript{}, python{}, php{}, cLang{}, cpp{}, csharp{}}
@@ -60,6 +67,17 @@ func Ecosystem(language string) string {
 		return "c"
 	}
 	return language
+}
+
+// OfEcosystem returns the languages of an ecosystem, none if it is unknown.
+func OfEcosystem(ecosystem string) []string {
+	var names []string
+	for _, l := range all {
+		if Ecosystem(l.Name()) == ecosystem {
+			names = append(names, l.Name())
+		}
+	}
+	return names
 }
 
 // Ext returns the lower-case extension of p with its dot.

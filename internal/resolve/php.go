@@ -50,6 +50,8 @@ func newPHPResolver(idx *index) *phpResolver {
 			m := r.classes
 			if d.Kind == lang.DefFunction {
 				m = r.functions
+			} else if d.Kind.IsFunction() {
+				continue
 			}
 			key := phpKey(d.Namespace, d.Name)
 			if !slices.Contains(m[key], f.Path) {
@@ -254,8 +256,19 @@ func (r *phpResolver) class(dir, name string) Target {
 	}
 	if len(files) == 0 {
 		files = r.classes[key]
+		if own := slices.DeleteFunc(slices.Clone(files), func(p string) bool { return !namedAfter(p, name) }); len(own) > 0 {
+			files = own
+		}
 	}
 	return nearestTarget(files, dir)
+}
+
+// namedAfter reports whether a file has the name of a class, as autoloaders
+// want it. Copies such as cart.bak.php do not.
+func namedAfter(file, class string) bool {
+	class = class[strings.LastIndexByte(class, '\\')+1:]
+	name := strings.TrimSuffix(path.Base(file), ".php")
+	return strings.EqualFold(name, class) || strings.EqualFold(name, class[strings.LastIndexByte(class, '_')+1:])
 }
 
 // external names the Composer package that provides a class. Without a lock

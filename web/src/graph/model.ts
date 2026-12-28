@@ -15,6 +15,8 @@ export type LoadedGraph = {
   edges: Map<string, GraphEdge>;
   total: Graph["total"];
   truncated: boolean;
+  /** The function in the centre, whose callers and callees these are. */
+  root?: string;
   communities: Map<string, number>;
   /** The node that the last expansion started from. */
   origin?: string;
@@ -22,7 +24,7 @@ export type LoadedGraph = {
 
 let nextKey = 1;
 
-export function loadedGraph(repo: string, view: string, kind: ViewName, g: Graph): LoadedGraph {
+export function loadedGraph(repo: string, view: string, kind: ViewName, g: Graph, root?: string): LoadedGraph {
   const nodes = new Map(g.nodes.map((n) => [n.id, n]));
   const edges = new Map(g.edges.filter((e) => nodes.has(e.source) && nodes.has(e.target)).map((e) => [e.id, e]));
   return {
@@ -34,6 +36,7 @@ export function loadedGraph(repo: string, view: string, kind: ViewName, g: Graph
     edges,
     total: g.total,
     truncated: g.truncated,
+    root,
     communities: detectCommunities(nodes, edges),
   };
 }
@@ -54,18 +57,26 @@ export function expandGraph(g: LoadedGraph, origin: string, nodes: GraphNode[], 
   return next;
 }
 
+/** How many imports or calls an edge between packages or functions stands for. */
+export const multiplicity = (e: GraphEdge) => e.weight ?? (e.kind === "calls" ? e.count : undefined);
+
 /**
  * Weight of each edge by id, so that every import statement counts the same:
  * one Go import links to all files of a package, which would otherwise pull as
- * strongly as that many imports. Between packages the number of imports counts,
- * but a hundred do not pull a hundred times as strongly as one.
+ * strongly as that many imports. Between packages and functions their number
+ * counts, but a hundred do not pull a hundred times as strongly as one.
  */
 export function edgeWeights(edges: Iterable<GraphEdge>): Map<string, number> {
   const statement = (e: GraphEdge) => `${e.source}\n${e.line}\n${e.raw}`;
   const fanOut = new Map<string, number>();
   const all = [...edges];
   for (const e of all) fanOut.set(statement(e), (fanOut.get(statement(e)) ?? 0) + 1);
-  return new Map(all.map((e) => [e.id, e.weight ? 1 + Math.log2(e.weight) : 1 / fanOut.get(statement(e))!]));
+  return new Map(
+    all.map((e) => {
+      const n = multiplicity(e);
+      return [e.id, n ? (1 + Math.log2(n)) * (e.confidence === "name" ? 0.4 : 1) : 1 / fanOut.get(statement(e))!];
+    }),
+  );
 }
 
 /** Louvain communities, numbered by size. Files without imports are left out. */

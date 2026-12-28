@@ -51,11 +51,17 @@ export function TopBar(props: Props) {
         <button aria-pressed={props.view === "packages"} onClick={() => props.onView("packages")}>
           Packages
         </button>
-        <button disabled title="The call graph is not available yet">
-          Calls <small>soon</small>
+        <button aria-pressed={props.view === "calls"} onClick={() => props.onView("calls")}>
+          Calls
         </button>
       </nav>
-      <SearchBox noun={props.view === "packages" ? "package" : "file"} nodes={props.nodes} truncated={props.truncated} onPick={props.onNode} />
+      <SearchBox
+        noun={({ files: "file", packages: "package", calls: "function" } as const)[props.view]}
+        nodes={props.nodes}
+        // What is not on the canvas can only be found by the server.
+        remote={props.view === "calls" || props.truncated ? props.repo?.id : undefined}
+        onPick={props.onNode}
+      />
       <button
         className="icon-button"
         onClick={props.onTheme}

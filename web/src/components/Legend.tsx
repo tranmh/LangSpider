@@ -1,4 +1,6 @@
+import type { Confidence } from "../api";
 import { count } from "../format";
+import { confidences } from "../graph/confidence";
 import type { Grouping } from "../graph/grouping";
 import type { ViewName } from "../viewState";
 import { Swatch } from "./Swatch";
@@ -7,12 +9,14 @@ type Props = {
   kind: ViewName;
   grouping: Grouping;
   typeOnly: boolean; // such imports are drawn
+  confidence: Confidence; // the least that is drawn
   onHover: (group: string) => void; // "" when the pointer leaves
 };
 
 /** Pointing at an entry singles out its nodes, for when two colours look alike. */
-export function Legend({ kind, grouping, typeOnly, onHover }: Props) {
+export function Legend({ kind, grouping, typeOnly, confidence, onHover }: Props) {
   if (grouping.groups.length === 0) return null;
+  const levels = Object.keys(confidences) as Confidence[];
   return (
     <div className="legend">
       <ul onPointerLeave={() => onHover("")}>
@@ -42,6 +46,24 @@ export function Legend({ kind, grouping, typeOnly, onHover }: Props) {
           <p>
             <span className="key-line" /> dependency
             <span className="key-line key-thick" /> many imports
+          </p>
+        </>
+      ) : kind === "calls" ? (
+        <>
+          <p>
+            <Swatch slot={null} /> function
+            <Swatch slot={null} mark="soft" /> method
+          </p>
+          <p>
+            <Swatch slot={null} mark="diamond" /> constructor
+            <Swatch slot={null} mark="square" /> top-level code
+          </p>
+          <p>
+            {levels.slice(0, levels.indexOf(confidence) + 1).map((c) => (
+              <span key={c} className="key" title={confidences[c].title}>
+                <span className={`key-line key-${c}`} /> {confidences[c].label}
+              </span>
+            ))}
           </p>
         </>
       ) : (

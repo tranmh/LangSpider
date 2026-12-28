@@ -62,9 +62,11 @@ export function GraphCanvas(props: Props) {
         ref={container}
         role="img"
         aria-label={
-          graph.kind === "packages"
-            ? `Dependency graph of ${plural(graph.nodes.size, "package")} with ${plural(graph.edges.size, "dependency", "dependencies")}. The search box and the side panel list the same packages.`
-            : `Dependency graph of ${plural(graph.nodes.size, "file")} and ${plural(graph.edges.size, "import")}. The search box and the side panel list the same files.`
+          graph.kind === "calls"
+            ? `Call graph of ${plural(graph.nodes.size, "function")} and ${plural(graph.edges.size, "call")}. The side panel lists the callers and callees of the selected function.`
+            : graph.kind === "packages"
+              ? `Dependency graph of ${plural(graph.nodes.size, "package")} with ${plural(graph.edges.size, "dependency", "dependencies")}. The search box and the side panel list the same packages.`
+              : `Dependency graph of ${plural(graph.nodes.size, "file")} and ${plural(graph.edges.size, "import")}. The search box and the side panel list the same files.`
         }
       />
       <div className="controls">
@@ -77,13 +79,15 @@ export function GraphCanvas(props: Props) {
         <button onClick={() => scene?.fit()} aria-label="Fit to view" title="Fit to view">
           <Icon name="fit" />
         </button>
-        <button
-          onClick={() => scene?.toggleLayout()}
-          aria-label={running ? "Pause layout" : "Resume layout"}
-          title={running ? "Pause layout" : "Resume layout"}
-        >
-          <Icon name={running ? "pause" : "play"} />
-        </button>
+        {!graph.root && (
+          <button
+            onClick={() => scene?.toggleLayout()}
+            aria-label={running ? "Pause layout" : "Resume layout"}
+            title={running ? "Pause layout" : "Resume layout"}
+          >
+            <Icon name={running ? "pause" : "play"} />
+          </button>
+        )}
       </div>
       {hover && <Tooltip hover={hover} />}
     </div>
@@ -96,7 +100,17 @@ function Tooltip({ hover: { node, x, y } }: { hover: Hover }) {
       <p className="mono">
         {fullName(node)} {node.version && <span className="muted">{node.version}</span>}
       </p>
-      {node.kind === "package" ? (
+      {node.kind === "function" ? (
+        <>
+          <p className="mono tooltip-path">
+            {node.path}:{node.startLine}
+          </p>
+          <p>
+            callers <strong>{count(node.inDegree)}</strong> calls <strong>{count(node.outDegree)}</strong> lines{" "}
+            <strong>{count(node.loc)}</strong> <span className="muted">{languageLabel(node)}</span>
+          </p>
+        </>
+      ) : node.kind === "package" ? (
         <p>
           used by <strong>{count(node.inDegree)}</strong>{" "}
           {!node.external && (

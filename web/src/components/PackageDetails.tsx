@@ -3,9 +3,10 @@ import type { DeclaredDependency, Details, FileCount, Graph, GraphEdge, GraphNod
 import { count, plural } from "../format";
 import { fullName, splitName } from "../graph/names";
 import type { Async } from "../hooks";
+import type { CallScope } from "../viewState";
 import { CopyButton, Rows } from "./DetailsPanel";
 import { Icon } from "./Icon";
-import { languageLabel, Name, PackageMark, Path } from "./Swatch";
+import { languageLabel, Name, NodeMark, Path } from "./Swatch";
 
 type Props = {
   node: GraphNode;
@@ -14,10 +15,11 @@ type Props = {
   declared: DeclaredDependency[]; // in the whole repo
   onNavigate: (id: string) => void;
   onExpand: (id: string) => void;
+  onCalls: (scope: CallScope) => void;
   onClose: () => void;
 };
 
-export function PackageDetails({ node, neighbors, details, declared, onNavigate, onExpand, onClose }: Props) {
+export function PackageDetails({ node, neighbors, details, declared, onNavigate, onExpand, onCalls, onClose }: Props) {
   const data = neighbors.data?.nodes[0]?.id === node.id ? neighbors.data : undefined;
   const byId = new Map(data?.nodes.map((n) => [n.id, n]));
   const links = (end: "source" | "target", other: "source" | "target") =>
@@ -40,7 +42,7 @@ export function PackageDetails({ node, neighbors, details, declared, onNavigate,
         </button>
         <p className="mono details-path">{node.label === "." ? "(root directory)" : node.label}</p>
         <p className="details-lang">
-          <PackageMark node={node} /> {kind} <span className="muted">{languageLabel(node)}</span>
+          <NodeMark node={node} /> {kind} <span className="muted">{languageLabel(node)}</span>
         </p>
       </header>
       <dl className="stats">
@@ -79,6 +81,11 @@ export function PackageDetails({ node, neighbors, details, declared, onNavigate,
         </button>
         <CopyButton text={node.label} label="Copy name" />
       </div>
+      {!node.external && (
+        <button className="link details-folder" onClick={() => onCalls({ package: node.id.slice("package:".length) })}>
+          Open call graph of this package
+        </button>
+      )}
       {manifests.length > 0 && (
         <Rows title="Declared in" items={manifests}>
           {(d) => (
@@ -144,7 +151,7 @@ function Dependency({ edge, node, files, onNavigate }: DependencyProps) {
     <li>
       <button onClick={() => onNavigate(node.id)} title={`${node.label}: ${summary}`}>
         <span className="row">
-          <PackageMark node={node} />
+          <NodeMark node={node} />
           <Name node={node} />
           <span className="num row-end muted">{plural(edge.weight!, "import")}</span>
         </span>

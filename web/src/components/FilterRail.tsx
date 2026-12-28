@@ -1,23 +1,33 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
-import type { Stats } from "../api";
+import type { Confidence, Stats } from "../api";
 import { count, ecosystemName, languageName } from "../format";
+import { confidences } from "../graph/confidence";
 import { languageSlots } from "../graph/grouping";
-import { LIMITS, type ColorBy, type SizeBy, type ViewName, type ViewState } from "../viewState";
+import { callScope, coloringOf, colorings, LIMITS, type ColorBy, type SizeBy, type ViewName, type ViewState } from "../viewState";
 import { Icon } from "./Icon";
+import { Segmented } from "./Segmented";
 import { Swatch } from "./Swatch";
 
 type Props = {
   stats: Stats | undefined;
   view: ViewState;
+  total: number | undefined; // nodes that match the filters
   legend: ReactNode;
   onChange: (changes: Partial<ViewState>) => void;
 };
 
-const colorOptions = (view: ViewName): [ColorBy, string][] => [
-  ["directory", view === "packages" ? "Namespace" : "Directory"],
-  ["community", "Cluster"],
-  ["language", "Language"],
-];
+const colorNames: Record<ColorBy, string> = {
+  directory: "Directory",
+  package: "Package",
+  file: "File",
+  type: "Class or type",
+  community: "Cluster",
+  language: "Language",
+};
+const colorOptions = (view: ViewName): [ColorBy, string][] =>
+  colorings[view].map((c) => [c, view === "packages" && c === "directory" ? "Namespace" : colorNames[c]]);
+
+const levels = Object.keys(confidences) as Confidence[];
 
 const sizeOptions: Record<ViewName, [SizeBy, string][]> = {
   files: [
@@ -33,32 +43,46 @@ const sizeOptions: Record<ViewName, [SizeBy, string][]> = {
     ["files", "Files"],
     ["loc", "Lines"],
   ],
+  calls: [
+    ["degree", "Callers and callees"],
+    ["in", "Callers"],
+    ["out", "Callees"],
+    ["loc", "Lines"],
+  ],
 };
 
-export function FilterRail({ stats, view, legend, onChange }: Props) {
+export function FilterRail({ stats, view, total, legend, onChange }: Props) {
   const packages = view.view === "packages";
+  const calls = view.view === "calls";
+  const colors = colorOptions(view.view);
   return (
     <aside className="rail" aria-label="Filters">
       <Section title="Colour by">
-        <Segmented options={colorOptions(view.view)} value={view.colorBy} onChange={(colorBy) => onChange({ colorBy })} />
+        {colors.length > 3 ? (
+          <Select label="Colour by" options={colors} value={coloringOf(view)} onChange={(colorBy) => onChange({ colorBy })} />
+        ) : (
+          <Segmented options={colors} value={coloringOf(view)} onChange={(colorBy) => onChange({ colorBy })} />
+        )}
         {legend}
       </Section>
       <Section title="Size by">
-        <select value={view.sizeBy} aria-label="Size by" onChange={(e) => onChange({ sizeBy: e.target.value as SizeBy })}>
-          {sizeOptions[view.view].map(([value, label]) => (
-            <option key={value} value={value}>
-              {label}
-            </option>
-          ))}
-        </select>
+        <Select label="Size by" options={sizeOptions[view.view]} value={view.sizeBy} onChange={(sizeBy) => onChange({ sizeBy })} />
       </Section>
       {stats && stats.files > 0 && (
         <>
-          <Section title="Languages">
-            <Languages stats={stats} view={view} onChange={onChange} />
-          </Section>
-          <Section title={packages ? "Show" : "Links"}>
-            {packages ? (
+          {!view.focus && (
+            <Section title="Languages">
+              <Languages stats={stats} view={view} onChange={onChange} />
+            </Section>
+          )}
+          <Section title={packages ? "Show" : calls ? "Least certain calls shown" : "Links"}>
+            {calls ? (
+              <Segmented
+                options={levels.map((c) => [c, confidences[c].label, `${confidences[c].title} ${count(stats.callEdges[c])} in this repository.`])}
+                value={view.confidence}
+                onChange={(confidence) => onChange({ confidence })}
+              />
+            ) : packages ? (
               <>
                 <Check checked={view.external} onChange={(external) => onChange({ external })}>
                   <span className="check-label">External packages</span>
@@ -74,21 +98,23 @@ export function FilterRail({ stats, view, legend, onChange }: Props) {
                 Type-only imports
               </Check>
             )}
-            <Check checked={view.isolated} onChange={(isolated) => onChange({ isolated })}>
-              Unconnected {view.view}
-            </Check>
+            {!view.focus && (
+              <Check checked={view.isolated} onChange={(isolated) => onChange({ isolated })}>
+                Unconnected {calls ? "functions" : view.view}
+              </Check>
+            )}
           </Section>
-          <Section title={packages ? "Packages shown" : "Files shown"}>
+          <Section title={packages ? "Packages shown" : calls ? "Functions shown" : "Files shown"}>
             <LimitSlider
               limit={view.limit}
-              total={packages ? packageTotal(stats, view) : stats.files}
-              noun={view.view}
+              total={packages ? packageTotal(stats, view) : calls ? (total ?? stats.functions) : stats.files}
+              noun={calls ? "functions" : view.view}
               onChange={(limit) => onChange({ limit })}
             />
           </Section>
           {!packages && (
             <Section title="Folder" grow>
-              <Folders stats={stats} prefix={view.pathPrefix} onChange={(pathPrefix) => onChange({ pathPrefix })} />
+              <Folders stats={stats} prefix={view.pathPrefix} onChange={(pathPrefix) => onChange(calls ? callScope({ pathPrefix }) : { pathPrefix })} />
             </Section>
           )}
         </>
@@ -109,15 +135,15 @@ function Section({ title, grow, children }: { title: string; grow?: boolean; chi
   );
 }
 
-function Segmented<T extends string>(props: { options: [T, string][]; value: T; onChange: (value: T) => void }) {
+function Select<T extends string>(props: { label: string; options: [T, string][]; value: T; onChange: (value: T) => void }) {
   return (
-    <div className="segmented segmented-fill">
+    <select value={props.value} aria-label={props.label} onChange={(e) => props.onChange(e.target.value as T)}>
       {props.options.map(([value, label]) => (
-        <button key={value} aria-pressed={props.value === value} onClick={() => props.onChange(value)}>
+        <option key={value} value={value}>
           {label}
-        </button>
+        </option>
       ))}
-    </div>
+    </select>
   );
 }
 
@@ -154,7 +180,7 @@ function Languages({ stats, view, onChange }: { stats: Stats } & Pick<Props, "vi
       disabled={active.length === 1 && active[0] === l.name}
       onChange={(on) => toggle(l.name, on)}
     >
-      {view.colorBy === "language" && <Swatch slot={languageSlots[l.name] ?? null} />}
+      {coloringOf(view) === "language" && <Swatch slot={languageSlots[l.name] ?? null} />}
       <span className="check-label" title={l.title}>
         {packages ? ecosystemName(l.name) : languageName(l.name)}
       </span>

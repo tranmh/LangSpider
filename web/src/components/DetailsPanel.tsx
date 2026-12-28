@@ -1,13 +1,15 @@
 import { useState, type ReactNode } from "react";
-import type { Details, Graph, GraphEdge, GraphNode, Repo, Stats } from "../api";
+import type { Confidence, Details, Graph, GraphEdge, GraphNode, Repo, Stats } from "../api";
 import { compact, count, ecosystemName, ecosystemOf, languageName, plural } from "../format";
 import { languageSlots } from "../graph/grouping";
 import { fullName, splitName } from "../graph/names";
 import type { Async } from "../hooks";
-import type { ViewName } from "../viewState";
+import type { CallScope, ViewName } from "../viewState";
+import { confidences } from "../graph/confidence";
+import { FunctionRow } from "./FunctionDetails";
 import { Icon } from "./Icon";
 import { DeclaredDependencies } from "./PackageDetails";
-import { Name, PackageMark, Path, Swatch } from "./Swatch";
+import { Name, NodeMark, Path, Swatch } from "./Swatch";
 
 const PAGE = 60;
 
@@ -18,10 +20,11 @@ type NodeProps = {
   onNavigate: (id: string) => void;
   onExpand: (id: string) => void;
   onFolder: (prefix: string) => void;
+  onCalls: (scope: CallScope) => void;
   onClose: () => void;
 };
 
-export function FileDetails({ node, neighbors, details, onNavigate, onExpand, onFolder, onClose }: NodeProps) {
+export function FileDetails({ node, neighbors, details, onNavigate, onExpand, onFolder, onCalls, onClose }: NodeProps) {
   const [dir, name] = splitName(node);
   // While another node loads, neighbors still belongs to the previous one.
   const data = neighbors.data?.nodes[0]?.id === node.id ? neighbors.data : undefined;
@@ -74,6 +77,16 @@ export function FileDetails({ node, neighbors, details, onNavigate, onExpand, on
         </button>
         <CopyButton text={node.path} label="Copy path" />
       </div>
+      {details?.functions && details.functions.length > 0 && (
+        <button className="link details-folder" onClick={() => onCalls({ file: node.path })}>
+          Open call graph of this file
+        </button>
+      )}
+      {details?.functions && (
+        <Rows title="Functions" empty="Defines no function." items={details.functions} page={8}>
+          {(f) => <FunctionRow key={f.id} node={f} onNavigate={onNavigate} />}
+        </Rows>
+      )}
       {neighbors.error && <p className="notice notice-error">{neighbors.error.message}</p>}
       {data && (
         <>
@@ -97,13 +110,25 @@ export function FileDetails({ node, neighbors, details, onNavigate, onExpand, on
           />
         </>
       )}
+      {details?.types && details.types.length > 0 && (
+        <Rows title="Types" items={details.types} page={10}>
+          {(t) => (
+            <li key={t.id} className="row type-row">
+              <Name node={t} />
+              <span className="num row-end muted">
+                {t.typeKind}, line {t.startLine}
+              </span>
+            </li>
+          )}
+        </Rows>
+      )}
       {details?.packages && (
         <Rows title="External packages used" items={details.packages}>
           {(p) => (
             <li key={p.id}>
               <button onClick={() => onNavigate(p.id)} title={`Show ${p.label} in the packages view`}>
                 <span className="row">
-                  <PackageMark node={p} />
+                  <NodeMark node={p} />
                   <Name node={p} />
                   <span className="row-end muted">{p.builtin ? "standard" : p.version}</span>
                 </span>
@@ -230,7 +255,9 @@ export function RepoDetails({ kind, repo, stats, nodes, onNavigate }: RepoProps)
           {repo.ingestedAt && ` analysed ${new Date(repo.ingestedAt).toLocaleString("en-GB", { dateStyle: "medium", timeStyle: "short" })}`}
         </p>
       </header>
-      {packages ? (
+      {kind === "calls" ? (
+        <CallStats stats={stats} top={top} onNavigate={onNavigate} />
+      ) : packages ? (
         <>
           <dl className="stats">
             <div>
@@ -291,6 +318,42 @@ export function RepoDetails({ kind, repo, stats, nodes, onNavigate }: RepoProps)
   );
 }
 
+type CallStatsProps = Pick<RepoProps, "stats" | "onNavigate"> & { top: (value: (n: GraphNode) => number) => GraphNode[] };
+
+function CallStats({ stats, top, onNavigate }: CallStatsProps) {
+  const { callEdges, callSites } = stats;
+  const edges = callEdges.exact + callEdges.import + callEdges.name;
+  const levels = Object.keys(confidences) as Confidence[];
+  return (
+    <>
+      <dl className="stats">
+        <div>
+          <dt>functions</dt>
+          <dd title={count(stats.functions)}>{compact(stats.functions)}</dd>
+        </div>
+        <div>
+          <dt>types</dt>
+          <dd>{count(stats.types)}</dd>
+        </div>
+        <div>
+          <dt title="Pairs of a caller and a callee">links</dt>
+          <dd title={count(edges)}>{compact(edges)}</dd>
+        </div>
+      </dl>
+      <Bars
+        title="Calls in the code"
+        rows={[
+          ...levels.map((c): Bar => [c, `Target ${confidences[c].label}`, callSites[c], count(callSites[c]), confidences[c].title]),
+          ["external", "External", callSites.external, count(callSites.external), "Calls of libraries, which are not in the graph."],
+          ["unresolved", "Unresolved", callSites.unresolved, count(callSites.unresolved), "Their target is not known well enough to be shown."],
+        ]}
+      />
+      <Ranking title="Most callers" nodes={top((n) => n.inDegree)} value={(n) => n.inDegree} onNavigate={onNavigate} />
+      <Ranking title="Most callees" nodes={top((n) => n.outDegree)} value={(n) => n.outDegree} onNavigate={onNavigate} />
+    </>
+  );
+}
+
 function Ranking(props: { title: string; nodes: GraphNode[]; value: (n: GraphNode) => number; onNavigate: (id: string) => void }) {
   if (props.nodes.length === 0) return null;
   return (
@@ -301,7 +364,7 @@ function Ranking(props: { title: string; nodes: GraphNode[]; value: (n: GraphNod
           <li key={n.id}>
             <button onClick={() => props.onNavigate(n.id)}>
               <span className="row">
-                {n.kind === "package" && <PackageMark node={n} />}
+                {n.kind !== "file" && <NodeMark node={n} />}
                 <Name node={n} />
                 <span className="num row-end">{count(props.value(n))}</span>
               </span>
@@ -313,15 +376,16 @@ function Ranking(props: { title: string; nodes: GraphNode[]; value: (n: GraphNod
   );
 }
 
-/** Rows are key, name, value and the value as text. */
-function Bars({ title, rows }: { title: string; rows: [string, string, number, string][] }) {
+type Bar = [key: string, name: string, value: number, text: string, explanation?: string];
+
+function Bars({ title, rows }: { title: string; rows: Bar[] }) {
   const max = Math.max(1, ...rows.map(([, , value]) => value));
   return (
     <section className="edges">
       <h3>{title}</h3>
       <ul className="bars">
-        {rows.map(([key, name, value, text]) => (
-          <li key={key}>
+        {rows.map(([key, name, value, text, explanation]) => (
+          <li key={key} title={explanation}>
             <span>{name}</span>
             <span className="num muted">{text}</span>
             <span className="bar">

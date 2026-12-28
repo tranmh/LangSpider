@@ -1,8 +1,8 @@
 import type { DirectoryStats, GraphNode, Stats } from "../api";
-import { ecosystemName, languageName } from "../format";
+import { ecosystemName, ecosystemOf, languageName } from "../format";
 import type { ColorBy } from "../viewState";
 import type { LoadedGraph } from "./model";
-import { PackageNames, segments } from "./names";
+import { fileName, fullName, nameInId, PackageNames, segments } from "./names";
 
 export type Group = {
   key: string;
@@ -14,9 +14,13 @@ export type Group = {
 };
 
 /** The shape of a node says what it is, so that its colour is free for the group. */
-export type Mark = "disc" | "ring" | "diamond";
+export type Mark = "disc" | "ring" | "diamond" | "soft" | "square";
 
-export const markOf = (n: GraphNode): Mark => (n.builtin ? "diamond" : n.external ? "ring" : "disc");
+export function markOf(n: GraphNode): Mark {
+  if (n.functionKind === "method") return "soft";
+  if (n.functionKind === "module") return "square";
+  return n.builtin || n.functionKind === "constructor" ? "diamond" : n.external ? "ring" : "disc";
+}
 
 export type Grouping = {
   groups: Group[]; // in legend order, only those on the canvas
@@ -45,14 +49,15 @@ type Scheme = { groups: Omit<Group, "count">[]; groupOf: Grouping["groupOf"] };
 
 export function computeGrouping(colorBy: ColorBy, graph: LoadedGraph, stats: Stats, folder: string): Grouping {
   const packages = graph.kind === "packages";
-  const scheme =
-    colorBy === "language"
-      ? byLanguage(stats, packages)
-      : colorBy === "community"
-        ? byCommunity(graph)
-        : packages
-          ? byNamespace(graph)
-          : byFolder(stats, folder);
+  const schemes: Record<ColorBy, () => Scheme> = {
+    language: () => byLanguage(stats, packages),
+    community: () => byCommunity(graph),
+    directory: () => (packages ? byNamespace(graph) : byFolder(stats, folder)),
+    package: () => byPackage(graph),
+    file: () => byLargest(graph, (n) => n.path, (n) => fileName(n.path)),
+    type: () => byLargest(graph, (n) => n.type ?? "", (n) => nameInId(n.type!)),
+  };
+  const scheme = schemes[colorBy]();
   const known = new Map(scheme.groups.map((g) => [g.key, g]));
   const groupOf = (n: GraphNode) => {
     const key = scheme.groupOf(n);
@@ -192,10 +197,36 @@ function parentOf(path: string) {
   return path.slice(0, Math.max(0, path.lastIndexOf("/")));
 }
 
+/** The groups with the most functions on the canvas; those without a key are "other". */
+function byLargest(graph: LoadedGraph, keyOf: (n: GraphNode) => string, labelOf: (n: GraphNode) => string): Scheme {
+  const members = new Map<string, { n: GraphNode; count: number }>();
+  for (const n of graph.nodes.values()) {
+    const key = keyOf(n);
+    if (key) members.set(key, { n, count: (members.get(key)?.count ?? 0) + 1 });
+  }
+  return {
+    groups: [...members]
+      // A colour for a single function among many says nothing.
+      .filter(([, { count }]) => count > 1 || members.size <= SLOTS)
+      .sort((a, b) => b[1].count - a[1].count || a[0].localeCompare(b[0]))
+      .slice(0, SLOTS)
+      .map(([key, { n }], i) => ({ key, label: labelOf(n), slot: i })),
+    groupOf: keyOf,
+  };
+}
+
+function byPackage(graph: LoadedGraph): Scheme {
+  const packageOf = (n: GraphNode): GraphNode => ({ ...n, kind: "package", label: n.package ?? "", language: ecosystemOf(n.language), path: "" });
+  const keyOf = (n: GraphNode) => n.package && `${ecosystemOf(n.language)}:${n.package}`;
+  const packages = new Map([...graph.nodes.values()].map((n) => [keyOf(n), packageOf(n)]));
+  const names = new PackageNames(packages.values());
+  return byLargest(graph, (n) => keyOf(n) || "", (n) => names.label(packageOf(n)));
+}
+
 /** The largest Louvain communities, named after their most connected file. */
 function byCommunity(graph: LoadedGraph): Scheme {
   const names = new PackageNames(graph.nodes.values());
-  const nameOf = (n: GraphNode) => (n.kind === "package" ? names.label(n) : n.path.split("/").slice(-2).join("/"));
+  const nameOf = (n: GraphNode) => (n.kind === "package" ? names.label(n) : n.kind === "function" ? fullName(n) : fileName(n.path));
   const hubs = new Map<number, GraphNode>();
   for (const n of graph.nodes.values()) {
     const c = graph.communities.get(n.id);

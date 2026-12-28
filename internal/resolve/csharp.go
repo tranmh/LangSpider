@@ -28,6 +28,7 @@ type csharpResolver struct {
 type csType struct {
 	file  string
 	arity int
+	def   int // index in the definitions of the file
 }
 
 // csProject is a directory with a .csproj.
@@ -61,9 +62,12 @@ func newCSharpResolver(idx *index) *csharpResolver {
 		if f.Language != "csharp" {
 			continue
 		}
-		for _, d := range f.Definitions {
+		for i, d := range f.Definitions {
+			if d.Kind.IsFunction() {
+				continue
+			}
 			name := joinDots(d.Namespace, d.QualifiedName)
-			r.types[name] = append(r.types[name], csType{f.Path, d.Arity})
+			r.types[name] = append(r.types[name], csType{f.Path, d.Arity, i})
 			for ns := d.Namespace; ns != "" && !r.namespaces[ns]; ns = parentName(ns) {
 				r.namespaces[ns] = true
 			}
@@ -267,10 +271,10 @@ func (r *csharpResolver) external(from *lang.FileFacts, namespace string) Target
 	return Target{External: strings.Join(parts[:min(2, len(parts))], ".")}
 }
 
-func (r *csharpResolver) ResolveReferences(from *lang.FileFacts) []ResolvedImport {
-	project := r.imports[r.projectDir(path.Dir(from.Path))]
+// visible returns what the usings of a file and of its project make visible.
+func (r *csharpResolver) visible(from *lang.FileFacts) *csImports {
 	own := &csImports{aliases: map[string]string{}}
-	if project != nil {
+	if project := r.imports[r.projectDir(path.Dir(from.Path))]; project != nil {
 		own.merge(project)
 	}
 	for _, imp := range from.Imports {
@@ -286,7 +290,11 @@ func (r *csharpResolver) ResolveReferences(from *lang.FileFacts) []ResolvedImpor
 			}
 		}
 	}
+	return own
+}
 
+func (r *csharpResolver) ResolveReferences(from *lang.FileFacts) []ResolvedImport {
+	own := r.visible(from)
 	var out []ResolvedImport
 	seen := map[string]bool{}
 	for _, ref := range from.References {

@@ -15,8 +15,13 @@ import (
 	"langspider/internal/resolve"
 )
 
-// resolveDir extracts and resolves a fixture repo.
+// resolveDir extracts and resolves the imports of a fixture repo.
 func resolveDir(t *testing.T, dir string) []resolve.ResolvedImport {
+	t.Helper()
+	return resolve.Imports(fixture(t, dir))
+}
+
+func fixture(t *testing.T, dir string) resolve.Repo {
 	t.Helper()
 	fsys := os.DirFS(dir)
 	read := func(p string) ([]byte, error) { return fs.ReadFile(fsys, p) }
@@ -37,7 +42,7 @@ func resolveDir(t *testing.T, dir string) []resolve.ResolvedImport {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return resolve.Imports(resolve.Repo{Paths: paths, Files: files, Manifests: manifest.Parse(paths, read), Read: read})
+	return resolve.Repo{Paths: paths, Files: files, Manifests: manifest.Parse(paths, read), Read: read}
 }
 
 func check(t *testing.T, what string, got []string, want string) {

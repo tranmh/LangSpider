@@ -17,6 +17,7 @@ import (
 	"langspider/internal/graph"
 	"langspider/internal/ingest"
 	"langspider/internal/lang"
+	"langspider/internal/resolve"
 )
 
 // GraphReader answers queries on ingested repos. *graph.Client implements it.
@@ -24,9 +25,11 @@ type GraphReader interface {
 	ListRepos(ctx context.Context) ([]graph.Repo, error)
 	FileGraph(ctx context.Context, repo string, filter graph.FileFilter) (*graph.Graph, error)
 	PackageGraph(ctx context.Context, repo string, filter graph.PackageFilter) (*graph.Graph, error)
+	CallGraph(ctx context.Context, repo string, filter graph.CallFilter) (*graph.Graph, error)
 	Neighbors(ctx context.Context, repo string, n graph.Neighborhood) (*graph.Graph, error)
 	RepoStats(ctx context.Context, repo string) (*graph.Stats, error)
 	NodeDetails(ctx context.Context, repo, node string) (*graph.Details, error)
+	Search(ctx context.Context, repo, kind, text string, limit int) ([]graph.Node, error)
 }
 
 // Ingester manages ingests. *ingest.Manager implements it.
@@ -40,6 +43,9 @@ const (
 	defaultNodeLimit = 2000
 	maxNodeLimit     = 10000
 	maxNeighborDepth = 3
+	maxCallDepth     = 5 // for functions
+	defaultHits      = 20
+	maxHits          = 200
 	sseInterval      = 100 * time.Millisecond // minimum time between progress events
 	sseKeepAlive     = 15 * time.Second
 )
@@ -158,7 +164,7 @@ func waitForChange(ctx context.Context, w http.ResponseWriter, rc *http.Response
 func handleGraph(db GraphReader) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
-		limit, ok := parseLimit(w, q.Get("limit"))
+		limit, ok := parseLimit(w, q.Get("limit"), defaultNodeLimit, maxNodeLimit)
 		if !ok {
 			return
 		}
@@ -185,8 +191,22 @@ func handleGraph(db GraphReader) http.HandlerFunc {
 			}
 			g, err := db.PackageGraph(r.Context(), r.PathValue("id"), filter)
 			writeResult(w, r, g, err)
+		case "calls":
+			filter := graph.CallFilter{Languages: languages, PathPrefix: q.Get("pathPrefix"), File: q.Get("file"), Limit: limit}
+			if filter.MinConfidence, ok = parseConfidence(w, q); !ok {
+				return
+			}
+			// A package is named like in its node id, or by its bare name.
+			filter.Package = q.Get("package")
+			if ecosystem, name, found := strings.Cut(filter.Package, ":"); found {
+				if known := lang.OfEcosystem(ecosystem); len(known) > 0 {
+					filter.Package, filter.PackageLanguages = name, known
+				}
+			}
+			g, err := db.CallGraph(r.Context(), r.PathValue("id"), filter)
+			writeResult(w, r, g, err)
 		default:
-			writeError(w, http.StatusBadRequest, "unknown view: must be files or packages")
+			writeError(w, http.StatusBadRequest, "unknown view: must be files, packages or calls")
 		}
 	}
 }
@@ -206,7 +226,42 @@ func parseBool(w http.ResponseWriter, q url.Values, name string, v *bool) bool {
 	return true
 }
 
-const badNodeID = "node must be the id of a file or package: file:<path> or package:<language>:<name>"
+// parseConfidence reads the least confidence that calls must have. By default
+// calls that were resolved by name alone are left out. It answers the request
+// itself and returns false if the value is invalid.
+func parseConfidence(w http.ResponseWriter, q url.Values) (string, bool) {
+	s := cmp.Or(q.Get("minConfidence"), string(resolve.ViaImport))
+	if !graph.ValidConfidence(s) {
+		writeError(w, http.StatusBadRequest, "minConfidence must be exact, import or name")
+		return "", false
+	}
+	return s, true
+}
+
+const badNodeID = "node must be the id of a node: file:<path>, package:<language>:<name>, function:<id> or type:<id>"
+
+func handleSearch(db GraphReader) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		kind, text := cmp.Or(q.Get("kind"), "function"), strings.TrimSpace(q.Get("q"))
+		if !graph.ValidKind(kind) {
+			writeError(w, http.StatusBadRequest, "kind must be function, type, file or package")
+			return
+		}
+		if text == "" {
+			writeError(w, http.StatusBadRequest, "q must not be empty")
+			return
+		}
+		limit, ok := parseLimit(w, q.Get("limit"), defaultHits, maxHits)
+		if !ok {
+			return
+		}
+		nodes, err := db.Search(r.Context(), r.PathValue("id"), kind, text, limit)
+		writeResult(w, r, struct {
+			Nodes []graph.Node `json:"nodes"`
+		}{nodes}, err)
+	}
+}
 
 func handleDetails(db GraphReader) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
@@ -228,11 +283,19 @@ func handleNeighbors(db GraphReader) http.HandlerFunc {
 			writeError(w, http.StatusBadRequest, badNodeID)
 			return
 		}
+		maxDepth := maxNeighborDepth
+		if strings.HasPrefix(node, "function:") {
+			maxDepth = maxCallDepth
+		}
+		confidence, ok := parseConfidence(w, q)
+		if !ok {
+			return
+		}
 		depth := 1
 		if s := q.Get("depth"); s != "" {
 			var err error
-			if depth, err = strconv.Atoi(s); err != nil || depth < 1 || depth > maxNeighborDepth {
-				writeError(w, http.StatusBadRequest, fmt.Sprintf("depth must be between 1 and %d", maxNeighborDepth))
+			if depth, err = strconv.Atoi(s); err != nil || depth < 1 || depth > maxDepth {
+				writeError(w, http.StatusBadRequest, fmt.Sprintf("depth must be between 1 and %d", maxDepth))
 				return
 			}
 		}
@@ -241,12 +304,12 @@ func handleNeighbors(db GraphReader) http.HandlerFunc {
 			writeError(w, http.StatusBadRequest, "direction must be in, out or both")
 			return
 		}
-		limit, ok := parseLimit(w, q.Get("limit"))
+		limit, ok := parseLimit(w, q.Get("limit"), defaultNodeLimit, maxNodeLimit)
 		if !ok {
 			return
 		}
 		g, err := db.Neighbors(r.Context(), r.PathValue("id"), graph.Neighborhood{
-			Node: node, Depth: depth, Direction: direction, Limit: limit,
+			Node: node, Depth: depth, Direction: direction, Limit: limit, MinConfidence: confidence,
 		})
 		writeResult(w, r, g, err)
 	}
@@ -260,16 +323,16 @@ func handleStats(db GraphReader) http.HandlerFunc {
 }
 
 // parseLimit answers the request itself and returns false if s is invalid.
-func parseLimit(w http.ResponseWriter, s string) (limit int, ok bool) {
+func parseLimit(w http.ResponseWriter, s string, standard, most int) (limit int, ok bool) {
 	if s == "" {
-		return defaultNodeLimit, true
+		return standard, true
 	}
 	n, err := strconv.Atoi(s)
 	if err != nil || n < 1 {
 		writeError(w, http.StatusBadRequest, "limit must be a positive integer")
 		return 0, false
 	}
-	return min(n, maxNodeLimit), true
+	return min(n, most), true
 }
 
 // writeResult answers with the outcome of a query.

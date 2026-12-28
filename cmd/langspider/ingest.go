@@ -73,6 +73,11 @@ func printSummary(w io.Writer, src repo.Source, s *ingest.Summary) {
 	}
 	fmt.Fprintf(w, "packages      %d internal, %d external, %d dependencies, %d manifests\n",
 		s.Packages, s.ExternalPackages, s.PackageEdges, s.Manifests)
+	fmt.Fprintf(w, "functions     %d, %d types\n", s.Functions, s.Types)
+	c := s.CallSites
+	fmt.Fprintf(w, "calls         %d: %d exact, %d by import, %d by name, %d external, %d unresolved\n",
+		c.Exact+c.Import+c.Name+c.External+c.Unresolved, c.Exact, c.Import, c.Name, c.External, c.Unresolved)
+	fmt.Fprintf(w, "call edges    %d exact, %d by import, %d by name\n", s.CallEdges.Exact, s.CallEdges.Import, s.CallEdges.Name)
 	fmt.Fprintf(w, "parse errors  %d\n", s.ParseErrors)
 	printSamples(w, s.ParseErrorSamples, s.ParseErrors)
 	fmt.Fprintf(w, "duration      %.1fs\n", float64(s.DurationMS)/1000)

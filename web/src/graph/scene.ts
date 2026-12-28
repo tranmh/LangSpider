@@ -1,12 +1,12 @@
 import { DirectedGraph } from "graphology";
 import Sigma from "sigma";
-import { extremityArrow, layerDashed, pathLine, pathLoop, sdfCircle, sdfDiamond, type FragmentLayer } from "sigma/rendering";
-import type { GraphNode } from "../api";
+import { extremityArrow, layerDashed, pathLine, pathLoop, sdfCircle, sdfDiamond, sdfSquare, type FragmentLayer } from "sigma/rendering";
+import type { Confidence, GraphNode } from "../api";
 import type { GraphColors } from "../theme";
 import type { SizeBy } from "../viewState";
-import { markOf, type Grouping } from "./grouping";
-import { boundingBox, ForceLayout, initialPositions, positionsAround, removeOverlaps, shelfPositions, type Point } from "./layout";
-import { edgeWeights, type LoadedGraph } from "./model";
+import { markOf, type Grouping, type Mark } from "./grouping";
+import { boundingBox, ForceLayout, initialPositions, layeredPositions, positionsAround, removeOverlaps, shelfPositions, type Point } from "./layout";
+import { edgeWeights, multiplicity, type LoadedGraph } from "./model";
 import { canvasLabels, fullName } from "./names";
 
 type NodeAttributes = Point & {
@@ -15,7 +15,7 @@ type NodeAttributes = Point & {
   core: string; // the inside; other than color for hollow nodes
   dimColor: string;
   dimCore: string;
-  shape: "circle" | "diamond";
+  shape: "circle" | "diamond" | "square";
   label: string;
 };
 type EdgeAttributes = {
@@ -27,6 +27,7 @@ type EdgeAttributes = {
   head: string;
   litColor: string;
   litSize: number;
+  litOpacity: number;
 };
 
 export type Appearance = { grouping: Grouping; sizeBy: SizeBy; colors: GraphColors };
@@ -45,8 +46,17 @@ const LABEL_FONT = '500 Inter, "Segoe UI", system-ui, sans-serif';
 // The layer draws nothing where the gap is zero, so solid means one endless dash.
 const SOLID = { dash: 100_000, gap: 0.2 };
 const DASHED = { dash: 5, gap: 4 };
+const shapes: Record<Mark, NodeAttributes["shape"]> = { disc: "circle", soft: "circle", ring: "circle", diamond: "diamond", square: "square" };
+// Ink of a call by how sure it is; dashes set the least sure ones apart as well.
+const callInk: Record<Confidence, { opacity: number; size: number }> = {
+  exact: { opacity: 1, size: 1 },
+  import: { opacity: 0.6, size: 0.75 },
+  name: { opacity: 0.6, size: 0.75 },
+};
 const CAMERA_HOME = { x: 0.5, y: 0.5, angle: 0, ratio: 1 };
 const FIT_PADDING = 48;
+// Columns of functions reach into the corners: room for the bar above, and for labels.
+const COLUMNS_PADDING = { top: 72, right: 190 };
 const LABEL_SIZE = 11.5;
 const FOCUS_LABEL_SIZE = 13;
 const LABEL_MARGIN = 3; // between a node and its label
@@ -98,7 +108,7 @@ function createSigma(container: HTMLElement, colors: GraphColors) {
     },
     primitives: {
       nodes: {
-        shapes: [sdfCircle(), sdfDiamond()],
+        shapes: [sdfCircle(), sdfDiamond(), sdfSquare()],
         variables: { core: { type: "color", default: "#000000" } },
         layers: [layerRing()],
         label: { margin: LABEL_MARGIN },
@@ -186,7 +196,7 @@ function styles(colors: GraphColors) {
       { whenState: "dim" as const, then: { visibility: "hidden" as const } },
       {
         whenState: "lit" as const,
-        then: { color: { attribute: "litColor" }, opacity: 0.9, size: { attribute: "litSize" }, head: "arrow", depth: "topEdges" as const },
+        then: { color: { attribute: "litColor" }, opacity: { attribute: "litOpacity" }, size: { attribute: "litSize" }, head: "arrow", depth: "topEdges" as const },
       },
       { whenState: "crowded" as const, then: { opacity: 0.4 } },
     ],
@@ -209,6 +219,7 @@ export class Scene {
   private focus = "";
   /** The nodes that may have a label, most important first. */
   private labelCandidates: string[] = [];
+  private labelLimit = Infinity;
   private labeled = new Set<string>();
   private labelsStale = false;
   private readonly labelWidths = new Map<string, number>();
@@ -292,6 +303,11 @@ export class Scene {
     this.hovered = "";
     this.callbacks.onHover(undefined);
 
+    if (data.root) {
+      this.draw(data, layeredPositions(data, data.root));
+      this.fit();
+      return;
+    }
     const settled = settledViews.get(data.view);
     const last = lastPositions.get(data.repo);
     const connected = this.connectedIds(data);
@@ -299,7 +315,14 @@ export class Scene {
     const positions = new Map(settled ?? initialPositions(data));
     if (!settled && familiar) for (const id of connected) positions.set(id, last.get(id) ?? { x: 0, y: 0 });
     this.shelve(data, positions);
+    this.draw(data, positions);
+    if (settled) {
+      this.settle(settled);
+      this.fit();
+    } else this.startLayout();
+  }
 
+  private draw(data: LoadedGraph, positions: Map<string, Point>) {
     const graph = new DirectedGraph<NodeAttributes, EdgeAttributes>();
     for (const n of data.nodes.values()) graph.addNode(n.id, this.nodeAttributes(n, positions.get(n.id)!));
     for (const e of data.edges.values()) graph.addDirectedEdgeWithKey(e.id, e.source, e.target, this.edgeAttributes(e.id));
@@ -314,10 +337,6 @@ export class Scene {
     this.applyFilters();
     this.cameraGoal = {};
     this.sigma.getCamera().setState(CAMERA_HOME);
-    if (settled) {
-      this.settle(settled);
-      this.fit();
-    } else this.startLayout();
   }
 
   private addNodes(data: LoadedGraph) {
@@ -397,12 +416,13 @@ export class Scene {
   // Appearance
 
   private nodeAttributes(n: GraphNode, p: Point): NodeAttributes {
-    return { ...p, size: 3, color: "", core: "", dimColor: "", dimCore: "", shape: n.builtin ? "diamond" : "circle", label: n.label };
+    return { ...p, size: 3, color: "", core: "", dimColor: "", dimCore: "", shape: shapes[markOf(n)], label: n.label };
   }
 
   private edgeAttributes(id: string): EdgeAttributes {
-    const typeOnly = this.data!.edges.get(id)!.typeOnly;
-    return { size: 1, color: "", litColor: "", litSize: 1, opacity: 1, head: "none", ...(typeOnly ? DASHED : SOLID) };
+    const { typeOnly, confidence } = this.data!.edges.get(id)!;
+    const dashed = typeOnly || confidence === "name";
+    return { size: 1, color: "", litColor: "", litSize: 1, opacity: 1, litOpacity: 0.9, head: "none", ...(dashed ? DASHED : SOLID) };
   }
 
   private setAppearance(appearance: Appearance) {
@@ -434,14 +454,15 @@ export class Scene {
         const c = slot === null ? colors.other : colors.series[slot];
         color.set(id, c);
         const dimColor = mix(c, colors.surface, 0.82);
-        const hollow = markOf(n) !== "disc";
+        const mark = markOf(n);
+        const core = (color: string) => (mark === "disc" ? color : mark === "soft" ? mix(color, colors.surface, 0.55) : colors.surface);
         return {
           ...attr,
           size: smallest + (largest - smallest) * Math.sqrt(value(n) / max),
           color: c,
-          core: hollow ? colors.surface : c,
+          core: core(c),
           dimColor,
-          dimCore: hollow ? colors.surface : dimColor,
+          dimCore: core(dimColor),
           label: labels.get(id)!,
         };
       },
@@ -449,29 +470,32 @@ export class Scene {
     );
 
     const edges = this.graph.size;
-    const opacity = clamp(12 / Math.sqrt(edges), 0.1, 0.6);
+    const opacity = clamp(12 / Math.sqrt(edges), 0.1, data.root ? 0.85 : 0.6);
     const weights = edgeWeights(data.edges.values());
     const arrows = edges <= 1500;
     this.graph.updateEachEdgeAttributes(
       (id, attr, source, target) => {
         // An import of a whole package shares the ink of one import, or dense
         // Go graphs turn into fog.
-        const { typeOnly, weight } = data.edges.get(id)!;
+        const e = data.edges.get(id)!;
+        const weight = multiplicity(e);
+        const ink = e.confidence ? callInk[e.confidence] : { opacity: e.typeOnly ? 0.7 : 1, size: 1 };
         const share = edges > 1000 && !weight ? Math.max(0.35, Math.sqrt(weights.get(id)!)) : 1;
         const sameGroup = color.get(source) === color.get(target);
-        const size = (edges > 4000 ? 0.7 : 1) * (weight ? 0.8 + 0.5 * Math.min(6, Math.log2(weight)) : 1);
+        const size = (edges > 4000 ? 0.7 : 1) * ink.size * (weight ? 0.8 + 0.5 * Math.min(6, Math.log2(weight)) : 1);
         return {
           ...attr,
           // Links between groups are neutral, so that the groups stand out.
           color: sameGroup ? color.get(source)! : colors.edge,
           litColor: mix(color.get(source)!, colors.ink, 0.35),
-          opacity: opacity * share * (typeOnly ? 0.7 : 1),
+          opacity: opacity * share * ink.opacity,
+          litOpacity: e.confidence ? 0.95 * ink.opacity : 0.9,
           size,
           litSize: weight ? Math.max(1.2, size) : 1.4,
           head: arrows ? "arrow" : "none",
         };
       },
-      { attributes: ["color", "litColor", "litSize", "opacity", "size", "head"] },
+      { attributes: ["color", "litColor", "litSize", "litOpacity", "opacity", "size", "head"] },
     );
     this.highlight();
   }
@@ -537,7 +561,7 @@ export class Scene {
   private highlight() {
     const { graph, sigma, data } = this;
     if (!data) return;
-    const focus = [this.hovered, this.selected].find((id) => id && graph.hasNode(id)) ?? "";
+    const focus = [this.hovered, this.selected, data.root].find((id) => id && graph.hasNode(id)) ?? "";
     const litNodes = new Set<string>();
     const litEdges = new Set<string>();
     if (this.legendGroup) {
@@ -552,11 +576,17 @@ export class Scene {
         litNodes.add(source).add(target);
       });
     }
+    // The function in the centre is always marked, but all around it is of interest.
+    const resting = !this.legendGroup && focus !== "" && focus === data.root;
+    if (resting) {
+      litNodes.clear();
+      litEdges.clear();
+    }
     const active = litNodes.size > 0;
     const off = { dim: false, lit: false, focus: false };
     const nodeGroups = { plain: [] as string[], dim: [] as string[], lit: [] as string[] };
     graph.forEachNode((id) => {
-      const state = !active ? "plain" : id === focus && !this.legendGroup ? null : litNodes.has(id) ? "lit" : "dim";
+      const state = id === focus && !this.legendGroup ? null : !active ? "plain" : litNodes.has(id) ? "lit" : "dim";
       if (state) nodeGroups[state].push(id);
     });
     sigma
@@ -574,6 +604,7 @@ export class Scene {
       .setEdgesState(lit, { dim: false, lit: true, crowded: lit.length > CROWD });
 
     this.focus = this.legendGroup ? "" : focus;
+    this.labelLimit = this.focus && !resting ? MAX_NEIGHBOR_LABELS + 1 : Infinity;
     const size = (id: string) => graph.getNodeAttribute(id, "size");
     this.labelCandidates = (active ? [...litNodes] : graph.nodes())
       .filter((id) => id !== this.focus && !sigma.getNodeState(id).isHidden)
@@ -612,9 +643,8 @@ export class Scene {
       next.add(id);
     };
     if (this.focus) place(this.focus);
-    const max = this.focus ? MAX_NEIGHBOR_LABELS + 1 : Infinity;
     for (const id of this.labelCandidates) {
-      if (next.size >= max) break;
+      if (next.size >= this.labelLimit) break;
       place(id);
     }
     const added = [...next].filter((id) => !this.labeled.has(id));
@@ -676,14 +706,18 @@ export class Scene {
     const { width, height } = this.sigma.getDimensions();
     const onScreen = points.map((p) => this.sigma.framedGraphToViewport(p, { cameraState: CAMERA_HOME }));
     const box = boundingBox(onScreen);
-    let target = this.sigma.viewportToFramedGraph(
-      { x: (box.x1 + box.x2) / 2, y: (box.y1 + box.y2) / 2 },
-      { cameraState: CAMERA_HOME },
-    );
+    const { top, right } = this.data?.root ? COLUMNS_PADDING : { top: FIT_PADDING, right: FIT_PADDING };
     let ratio = Math.max(
-      (box.x2 - box.x1) / (width - 2 * FIT_PADDING),
-      (box.y2 - box.y1) / (height - 2 * FIT_PADDING),
-      0.05,
+      (box.x2 - box.x1) / (width - FIT_PADDING - right),
+      (box.y2 - box.y1) / (height - FIT_PADDING - top),
+      this.data?.root ? 0.25 : 0.05,
+    );
+    let target = this.sigma.viewportToFramedGraph(
+      {
+        x: (box.x1 + box.x2) / 2 + ((right - FIT_PADDING) / 2) * ratio,
+        y: (box.y1 + box.y2) / 2 - ((top - FIT_PADDING) / 2) * ratio,
+      },
+      { cameraState: CAMERA_HOME },
     );
     if (center) {
       target = points[0];

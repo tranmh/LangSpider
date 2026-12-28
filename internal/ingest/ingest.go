@@ -63,12 +63,19 @@ type Summary struct {
 	// the imports, and that were found.
 	References int `json:"references"`
 
-	Packages         int   `json:"packages"`         // of the repo itself
-	ExternalPackages int   `json:"externalPackages"` // imported or declared, without builtin ones
-	PackageEdges     int   `json:"packageEdges"`
-	Manifests        int   `json:"manifests"`
-	ParseErrors      int   `json:"parseErrors"` // source files and manifests
-	DurationMS       int64 `json:"durationMs"`
+	Packages         int `json:"packages"`         // of the repo itself
+	ExternalPackages int `json:"externalPackages"` // imported or declared, without builtin ones
+	PackageEdges     int `json:"packageEdges"`
+
+	Functions int `json:"functions"`
+	Types     int `json:"types"`
+	// CallSites counts calls in the source, CallEdges those between two functions.
+	CallSites graph.CallCounts     `json:"callSites"`
+	CallEdges graph.CallEdgeCounts `json:"callEdges"`
+
+	Manifests   int   `json:"manifests"`
+	ParseErrors int   `json:"parseErrors"` // source files and manifests
+	DurationMS  int64 `json:"durationMs"`
 
 	// The first few problems, located by path.
 	ParseErrorSamples []string `json:"parseErrorSamples,omitempty"`
@@ -110,11 +117,11 @@ func Run(ctx context.Context, store Store, dataDir string, src repo.Source, repo
 
 	report(Event{Phase: PhaseResolve})
 	manifests := manifest.Parse(paths, checkout.ReadFile)
-	imports := resolve.Imports(resolve.Repo{Paths: paths, Files: files, Manifests: manifests, Read: checkout.ReadFile})
+	imports, calls := resolve.All(resolve.Repo{Paths: paths, Files: files, Manifests: manifests, Read: checkout.ReadFile})
 	edges := resolve.FileEdges(imports)
 	pkgs := packages.Build(paths, files, imports, manifests, checkout.ReadFile)
 
-	snapshot := newSnapshot(files, edges, pkgs)
+	snapshot := newSnapshot(files, edges, pkgs, calls)
 	snapshot.Repo = graph.Repo{ID: src.ID, Name: src.Name, URL: src.Location, Commit: checkout.Commit}
 	report(Event{Phase: PhaseWrite, Total: snapshot.Rows()})
 	if err := store.ReplaceRepo(ctx, snapshot, func(done, total int) {
@@ -124,6 +131,7 @@ func Run(ctx context.Context, store Store, dataDir string, src repo.Source, repo
 	}
 
 	summary := summarize(files, imports)
+	summary.addCalls(calls)
 	summary.ImportEdges = len(edges)
 	summary.Manifests = len(manifests)
 	summary.PackageEdges = len(pkgs.Dependencies)
@@ -143,11 +151,16 @@ func Run(ctx context.Context, store Store, dataDir string, src repo.Source, repo
 	return summary, nil
 }
 
-func newSnapshot(files []lang.FileFacts, edges []resolve.FileEdge, pkgs packages.Graph) graph.Snapshot {
+func newSnapshot(files []lang.FileFacts, edges []resolve.FileEdge, pkgs packages.Graph, calls resolve.CallGraph) graph.Snapshot {
 	key := func(k packages.Key) graph.PackageKey { return graph.PackageKey(k) }
 	var s graph.Snapshot
+	counts := make(map[string]resolve.CallCounts, len(calls.Stats))
+	for _, c := range calls.Stats {
+		counts[c.Path] = c.CallCounts
+	}
 	for _, f := range files {
-		s.Files = append(s.Files, graph.File{Path: f.Path, Language: f.Language, LOC: f.LOC, Package: key(pkgs.OfFile[f.Path])})
+		s.Files = append(s.Files, graph.File{Path: f.Path, Language: f.Language, LOC: f.LOC, Package: key(pkgs.OfFile[f.Path]),
+			Calls: graph.CallCounts(counts[f.Path])})
 	}
 	for _, e := range edges {
 		s.Imports = append(s.Imports, graph.FileImport{
@@ -171,7 +184,43 @@ func newSnapshot(files []lang.FileFacts, edges []resolve.FileEdge, pkgs packages
 			Package: key(d.Package), Version: d.Version, Scope: d.Scope, Manifest: d.Manifest,
 		})
 	}
+	symbol := func(id string, f *lang.FileFacts, d *lang.Definition) graph.Symbol {
+		return graph.Symbol{ID: id, Name: d.Name, QualifiedName: resolve.FullName(f, d), Kind: string(d.Kind), File: f.Path,
+			Package: pkgs.OfFile[f.Path].Name, Language: f.Language, StartLine: d.StartLine, EndLine: d.EndLine}
+	}
+	for _, t := range calls.Types {
+		s.Types = append(s.Types, graph.Type{Symbol: symbol(t.ID, t.File, t.Definition)})
+	}
+	for _, f := range calls.Functions {
+		s.Functions = append(s.Functions, graph.Function{Symbol: symbol(f.ID, f.File, f.Definition), Type: f.Type, LOC: f.LOC, ExternalCalls: f.External})
+	}
+	for _, i := range calls.Inherits {
+		s.Inheritances = append(s.Inheritances, graph.Inheritance(i))
+	}
+	for _, e := range calls.Edges {
+		s.Calls = append(s.Calls, graph.Call{Caller: e.Caller, Callee: e.Callee, Count: e.Count, Line: e.Line,
+			Confidence: string(e.Confidence), Candidates: e.Candidates})
+	}
 	return s
+}
+
+func (s *Summary) addCalls(calls resolve.CallGraph) {
+	s.Functions, s.Types = len(calls.Functions), len(calls.Types)
+	var sites resolve.CallCounts
+	for _, c := range calls.Stats {
+		sites.Add(c.CallCounts)
+	}
+	s.CallSites = graph.CallCounts(sites)
+	for _, e := range calls.Edges {
+		switch e.Confidence {
+		case resolve.Exact:
+			s.CallEdges.Exact++
+		case resolve.ViaImport:
+			s.CallEdges.Import++
+		case resolve.ByName:
+			s.CallEdges.Name++
+		}
+	}
 }
 
 func (s *Summary) addParseError(path, err string) {

@@ -4,18 +4,21 @@ import { AddRepoDialog } from "./components/AddRepoDialog";
 import { FileDetails, RepoDetails } from "./components/DetailsPanel";
 import { Dialog } from "./components/Dialog";
 import { Drawer } from "./components/Drawer";
+import { FunctionDetails } from "./components/FunctionDetails";
 import { FilterRail } from "./components/FilterRail";
 import { GraphCanvas } from "./components/GraphCanvas";
 import { Icon, Logo } from "./components/Icon";
 import { Legend } from "./components/Legend";
 import { PackageDetails } from "./components/PackageDetails";
+import { ScopeBar } from "./components/ScopeBar";
 import { TopBar } from "./components/TopBar";
 import { count, plural } from "./format";
 import { computeGrouping } from "./graph/grouping";
 import { expandGraph, loadedGraph, type LoadedGraph } from "./graph/model";
+import { nameInId } from "./graph/names";
 import { toApiError, useAsync, useIngest } from "./hooks";
 import { useTheme } from "./theme";
-import { LIMITS, openRepo, openView, useViewState } from "./viewState";
+import { callFocus, callScope, coloringOf, LIMITS, openRepo, openView, useViewState, type CallScope } from "./viewState";
 
 const LAST_REPO = "langspider.repo";
 const EXPAND_LIMIT = 150; // nodes added at once
@@ -41,18 +44,23 @@ export function App() {
 
   // An ingest changes ingestedAt and with it everything below.
   const repoKey = repo && `${repo.id} ${repo.ingestedAt}`;
-  const { languages, pathPrefix, external, builtin, limit } = view;
+  const { languages, pathPrefix, external, builtin, limit, focus, confidence } = view;
   const packages = view.view === "packages";
+  const calls = view.view === "calls";
   const stats = useAsync(
     repo ? async (signal) => ({ repo: repo.id, ...(await api.stats(repo.id, signal)) }) : null,
     [repoKey, version],
   );
-  const query: GraphQuery = packages
-    ? { view: "packages", languages, external, builtin, limit }
-    : { view: "files", languages, pathPrefix, limit };
+  const query: GraphQuery = calls
+    ? focus
+      ? { view: "calls", focus, depth: view.depth, direction: view.direction, confidence, limit }
+      : { view: "calls", languages, pathPrefix, file: view.file, package: view.package, confidence, limit }
+    : packages
+      ? { view: "packages", languages, external, builtin, limit }
+      : { view: "files", languages, pathPrefix, limit };
   const viewKey = `${repoKey} ${JSON.stringify(query)}`;
   const fetched = useAsync(
-    repo ? async (signal) => loadedGraph(repo.id, viewKey, query.view, await api.graph(repo.id, query, signal)) : null,
+    repo ? async (signal) => loadedGraph(repo.id, viewKey, query.view, await api.graph(repo.id, query, signal), focus) : null,
     [viewKey, version],
   );
   // The fetched graph plus what the user expanded since.
@@ -71,9 +79,10 @@ export function App() {
   const graph = shown?.graph;
   const loading = repos.loading || fetched.loading || stats.loading;
 
+  const coloring = coloringOf(view);
   const grouping = useMemo(
-    () => shown && computeGrouping(view.colorBy, shown.graph, shown.stats, shown.folder),
-    [shown, view.colorBy],
+    () => shown && computeGrouping(coloring, shown.graph, shown.stats, shown.folder),
+    [shown, coloring],
   );
   const hasTypeOnly = useMemo(() => [...(graph?.edges.values() ?? [])].some((e) => e.typeOnly), [graph]);
   const [legendGroup, setLegendGroup] = useState("");
@@ -91,33 +100,39 @@ export function App() {
 
   const selected = graph && view.repo === graph.repo ? graph.nodes.get(view.node) : undefined;
   const neighbors = useAsync(
-    selected && graph ? (signal) => api.neighbors(graph.repo, selected.id, NEIGHBOR_LIMIT, signal) : null,
+    selected && selected.kind !== "function" && graph
+      ? (signal) => api.neighbors(graph.repo, selected.id, { limit: NEIGHBOR_LIMIT }, signal)
+      : null,
     [graph?.repo, selected?.id, version],
   );
   const details = useAsync(
     selected && graph
-      ? async (signal) => ({ node: selected.id, ...(await api.details(graph.repo, selected.id, signal)) })
+      ? async (signal) => (api.details(graph.repo, selected.id, signal))
       : null,
     [graph?.repo, selected?.id, version],
   );
-  const selectedDetails = details.data?.node === selected?.id ? details.data : undefined;
+  const selectedDetails = details.data?.node.id === selected?.id ? details.data : undefined;
 
   /** Selects a node and centres it, adding it to the canvas or changing the view if needed. */
   async function navigate(id: string) {
     if (!graph) return;
-    const kind = id.startsWith("package:") ? "packages" : "files";
+    const kind = id.startsWith("package:") ? "packages" : id.startsWith("function:") ? "calls" : "files";
     if (kind !== graph.kind) {
+      if (kind === "calls") {
+        patch({ ...openView(view, kind), ...callFocus(id) });
+        return;
+      }
       linked.current = id;
       patch({ ...openView(view, kind), node: id });
       return;
     }
     if (!graph.nodes.has(id)) {
       try {
-        const around = await api.neighbors(graph.repo, id, NEIGHBOR_LIMIT);
+        const around = await api.neighbors(graph.repo, id, { limit: NEIGHBOR_LIMIT, confidence });
         // Place it next to where the user came from, or to any neighbour.
         const known = around.nodes.filter((n) => graph.nodes.has(n.id));
         const origin = known.find((n) => n.id === selected?.id) ?? known[0];
-        setExpanded(expandGraph(graph, origin?.id ?? "", around.nodes.slice(0, 1), around.edges));
+        setExpanded(expandGraph(graph, origin?.id ?? selected?.id ?? "", around.nodes.slice(0, 1), around.edges));
       } catch (err) {
         patch({ node: "" });
         setNotice(toApiError(err).message);
@@ -128,11 +143,14 @@ export function App() {
     setFlight({ node: id });
   }
 
+  const focusOn = (id: string) => patch(callFocus(id));
+  const openCalls = (scope: CallScope) => patch({ ...openView(view, "calls"), ...callScope(scope) });
+
   async function expand(id: string) {
     const node = graph?.nodes.get(id);
     if (!graph || !node) return;
     try {
-      const around = await api.neighbors(graph.repo, id, NEIGHBOR_LIMIT);
+      const around = await api.neighbors(graph.repo, id, { limit: NEIGHBOR_LIMIT, confidence });
       const wanted = (n: GraphNode) => !n.external || (n.builtin ? builtin : external);
       const fresh = around.nodes.filter((n) => !graph.nodes.has(n.id) && wanted(n));
       if (fresh.length === 0) {
@@ -162,9 +180,17 @@ export function App() {
     if (!graph || !view.node || view.repo !== graph.repo || view.view !== graph.kind || loading) return;
     if (linked.current) {
       linked.current = "";
-      void navigate(view.node);
+      if (view.node !== graph.root) void navigate(view.node); // all around the root is in view already
     } else if (!graph.nodes.has(view.node)) patch({ node: "" });
   }, [graph, loading]);
+
+  // The id of a function has its line, so an old link may lead nowhere.
+  const missing = calls && focus !== "" && fetched.error?.status === 404;
+  useEffect(() => {
+    if (!missing) return;
+    patch({ focus: "", node: "" });
+    setNotice(`${nameInId(focus)} is no longer at that place in the code`);
+  }, [missing]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -184,14 +210,14 @@ export function App() {
   });
   const openAdd = () => setAdding(true);
 
-  const error = repos.error ?? fetched.error ?? stats.error;
+  const error = repos.error ?? (missing ? undefined : fetched.error) ?? stats.error;
 
   let main: ReactNode;
   if (error) main = <Failure message={error.message} onRetry={reload} />;
   else if (repos.data?.length === 0) {
     main = (
       <Message title="No repositories yet" icon={<Logo />}>
-        <p>Add a git repository to see how its files depend on each other.</p>
+        <p>Add a git repository to see how its files depend on each other and which functions call which.</p>
         <button className="button button-primary" onClick={openAdd}>
           <Icon name="plus" size={14} /> Add repository
         </button>
@@ -204,8 +230,8 @@ export function App() {
       </Message>
     );
   } else {
-    const filtered = languages.length > 0 || (packages ? !external : pathPrefix !== "");
-    const noun = packages ? "package" : "file";
+    const filtered = languages.length > 0 || (packages ? !external : pathPrefix !== "" || (calls && view.file + view.package !== ""));
+    const noun = packages ? "package" : calls ? "function" : "file";
     main = (
       <>
         <GraphCanvas
@@ -220,24 +246,34 @@ export function App() {
           theme={theme}
           stale={loading}
           onSelect={(node) => patch({ node })}
-          onExpand={expand}
+          onExpand={(id) => (graph.kind === "calls" ? focusOn(id) : void expand(id))}
         />
         {graph.nodes.size === 0 && !loading && (
           <div className="canvas-message">
-            <Message title={filtered ? `No ${noun} matches the filters` : "No source files"}>
+            <Message title={filtered ? `No ${noun} matches the filters` : `No ${noun === "file" ? "source file" : noun}s`}>
               {filtered ? (
-                <button className="button" onClick={() => patch({ languages: [], pathPrefix: "", external: true })}>
+                <button className="button" onClick={() => patch({ languages: [], pathPrefix: "", file: "", package: "", external: true })}>
                   Clear filters
                 </button>
               ) : (
-                <p>{shown.repo.name} has no files in a supported language.</p>
+                <p>{shown.repo.name} has none in a supported language.</p>
               )}
             </Message>
           </div>
         )}
-        {graph.nodes.size < graph.total.nodes && (
-          <Truncation noun={`${noun}s`} shown={graph.nodes.size} total={graph.total.nodes} limit={limit} onLimit={(n) => patch({ limit: n })} />
-        )}
+        <div className="canvas-top">
+          {calls && <ScopeBar view={view} onSelect={navigate} onChange={patch} />}
+          {graph.nodes.size < graph.total.nodes && (
+            <Truncation
+              noun={`${noun}s`}
+              order={graph.root ? "the nearest" : "the most connected"}
+              shown={graph.nodes.size}
+              total={graph.total.nodes}
+              limit={limit}
+              onLimit={(n) => patch({ limit: n })}
+            />
+          )}
+        </div>
       </>
     );
   }
@@ -256,16 +292,25 @@ export function App() {
         onView={(v) => v !== view.view && patch(openView(view, v))}
         onAdd={openAdd}
         onDelete={setDeleting}
-        onNode={navigate}
+        onNode={(id) => (calls && !graph?.nodes.has(id) ? focusOn(id) : void navigate(id))}
         onTheme={toggleTheme}
       />
       <FilterRail
         stats={shown?.stats}
         view={view}
+        total={graph?.kind === view.view ? graph.total.nodes : undefined}
         legend={
           grouping &&
           graph &&
-          !error && <Legend kind={graph.kind} grouping={grouping} typeOnly={hasTypeOnly && view.typeOnly} onHover={setLegendGroup} />
+          !error && (
+            <Legend
+              kind={graph.kind}
+              grouping={grouping}
+              typeOnly={hasTypeOnly && view.typeOnly}
+              confidence={confidence}
+              onHover={setLegendGroup}
+            />
+          )
         }
         onChange={patch}
       />
@@ -275,7 +320,18 @@ export function App() {
           {notice && <span>{notice}</span>}
         </div>
       </main>
-      {selected?.kind === "package" && shown ? (
+      {selected?.kind === "function" ? (
+        <FunctionDetails
+          key={selected.id}
+          node={selected}
+          details={selectedDetails}
+          focused={graph?.root === selected.id}
+          onNavigate={navigate}
+          onFocus={focusOn}
+          onExpand={expand}
+          onClose={() => patch({ node: "" })}
+        />
+      ) : selected?.kind === "package" && shown ? (
         <PackageDetails
           key={selected.id}
           node={selected}
@@ -284,6 +340,7 @@ export function App() {
           declared={shown.stats.dependencies}
           onNavigate={navigate}
           onExpand={expand}
+          onCalls={openCalls}
           onClose={() => patch({ node: "" })}
         />
       ) : selected ? (
@@ -295,6 +352,7 @@ export function App() {
           onNavigate={navigate}
           onExpand={expand}
           onFolder={(pathPrefix) => patch({ pathPrefix })}
+          onCalls={openCalls}
           onClose={() => patch({ node: "" })}
         />
       ) : shown && !error ? (
@@ -379,11 +437,11 @@ function Failure({ message, onRetry }: { message: string; onRetry: () => void })
   );
 }
 
-function Truncation(props: { noun: string; shown: number; total: number; limit: number; onLimit: (limit: number) => void }) {
+function Truncation(props: { noun: string; order: string; shown: number; total: number; limit: number; onLimit: (limit: number) => void }) {
   const next = LIMITS.find((l) => l > props.limit);
   return (
     <div className="truncation">
-      Showing {count(props.shown)} of {count(props.total)} {props.noun}, the most connected first
+      Showing {count(props.shown)} of {count(props.total)} {props.noun}, {props.order} first
       {next && (
         <button className="link" onClick={() => props.onLimit(next)}>
           {next >= props.total ? "Show all" : `Show ${count(next)}`}

@@ -36,15 +36,17 @@ type Total struct {
 }
 
 type Node struct {
-	// ID is "<kind>:<key>": "file:<path>" or "package:<language>:<name>". It is
-	// stable across ingests.
+	// ID is "<kind>:<key>": "file:<path>", "package:<language>:<name>",
+	// "function:<id>" or "type:<id>", with the ids described at schema. It is
+	// stable across ingests, for functions as long as they do not move.
 	ID       string `json:"id"`
 	Label    string `json:"label"`
-	Kind     string `json:"kind"`     // file or package
+	Kind     string `json:"kind"`     // file, package, function or type
 	Language string `json:"language"` // for packages the ecosystem, see lang.Ecosystem
-	Path     string `json:"path"`     // of a file; empty for packages, whose full name is Label
+	Path     string `json:"path"`     // of a file, or the one with the function or type; empty for packages
 	LOC      int    `json:"loc"`
-	// Degrees count all edges in the repo, not only those in this view.
+	// Degrees count all edges in the repo, not only those in this view, but of
+	// calls only those of the requested confidence.
 	InDegree  int `json:"inDegree"`
 	OutDegree int `json:"outDegree"`
 
@@ -55,10 +57,21 @@ type Node struct {
 	Builtin  bool   `json:"builtin,omitempty"` // standard library or platform; implies External
 	Version  string `json:"version,omitempty"` // as declared in manifests
 	Files    int    `json:"files,omitempty"`
+
+	// Only for functions and types. Label is the name.
+	QualifiedName string `json:"qualifiedName,omitempty"`
+	FunctionKind  string `json:"functionKind,omitempty"` // function, method, constructor or module
+	TypeKind      string `json:"typeKind,omitempty"`     // class, interface, ...
+	File          string `json:"file,omitempty"`         // path
+	StartLine     int    `json:"startLine,omitempty"`
+	EndLine       int    `json:"endLine,omitempty"`
+	Type          string `json:"type,omitempty"`          // of a method: the node id of its type
+	ExternalCalls int    `json:"externalCalls,omitempty"` // call sites of functions from outside of the repo
 }
 
-// Edge is an import between files (Kind "imports") or a dependency between
-// packages (Kind "depends_on"); each uses its own fields.
+// Edge is an import between files (Kind "imports"), a dependency between
+// packages ("depends_on"), a call between functions ("calls") or inheritance
+// between types ("extends", "implements"); each uses its own fields.
 type Edge struct {
 	ID     string `json:"id"`
 	Source string `json:"source"`
@@ -74,6 +87,10 @@ type Edge struct {
 
 	Weight int `json:"weight,omitempty"` // number of imports
 	Files  int `json:"files,omitempty"`  // distinct importing files
+
+	// For calls also Count, the number of call sites, and Line, the first one.
+	Confidence string `json:"confidence,omitempty"` // exact, import or name
+	Candidates int    `json:"candidates,omitempty"` // functions that a call site may reach, each with an edge
 }
 
 // FileFilter selects files. Empty fields match everything.
@@ -138,7 +155,7 @@ func (c *Client) FileGraph(ctx context.Context, repo string, filter FileFilter) 
 		return nil, err
 	}
 	g.Truncated = len(g.Nodes) < g.Total.Nodes
-	g.Edges, err = fileKind.edges(ctx, c, repo, g.Nodes)
+	g.Edges, err = fileKind.edges(ctx, c, g.Nodes, params)
 	return g, err
 }
 
@@ -151,12 +168,17 @@ type nodeKind struct {
 	// degree first. params must include repo and limit.
 	nodes func(ctx context.Context, c *Client, where string, params map[string]any) ([]Node, error)
 	// edges returns the edges among nodes.
-	edges func(ctx context.Context, c *Client, repo string, nodes []Node) ([]Edge, error)
+	// params holds the parameters of the query that led to them.
+	edges func(ctx context.Context, c *Client, nodes []Node, params map[string]any) ([]Edge, error)
+	// title and text are what a search looks at.
+	title, text string
 }
 
 var (
-	fileKind    = nodeKind{"File", "IMPORTS", "n.path", fileNodes, importsAmong}
-	packageKind = nodeKind{"Package", "DEPENDS_ON", "n.language + ':' + n.name", packageNodes, dependenciesAmong}
+	fileKind     = nodeKind{"File", "IMPORTS", "n.path", fileNodes, importsAmong, "last(split(n.path, '/'))", "n.path"}
+	packageKind  = nodeKind{"Package", "DEPENDS_ON", "n.language + ':' + n.name", packageNodes, dependenciesAmong, "n.name", "n.name"}
+	functionKind = nodeKind{"Function", "CALLS", "n.id", functionNodes, callsAmong, "n.name", "n.qualifiedName"}
+	typeKind     = nodeKind{"Type", "EXTENDS|IMPLEMENTS", "n.id", typeNodes, inheritanceAmong, "n.name", "n.qualifiedName"}
 )
 
 func fileNodes(ctx context.Context, c *Client, where string, params map[string]any) ([]Node, error) {
@@ -182,7 +204,7 @@ func fileNodes(ctx context.Context, c *Client, where string, params map[string]a
 	return nodes, nil
 }
 
-func importsAmong(ctx context.Context, c *Client, repo string, nodes []Node) ([]Edge, error) {
+func importsAmong(ctx context.Context, c *Client, nodes []Node, params map[string]any) ([]Edge, error) {
 	paths := make([]string, len(nodes))
 	for i, n := range nodes {
 		paths[i] = n.Path
@@ -192,7 +214,7 @@ func importsAmong(ctx context.Context, c *Client, repo string, nodes []Node) ([]
 		WHERE a.path IN $paths AND b.path IN $paths
 		RETURN a.path AS source, b.path AS target, e.raw AS raw, e.line AS line,
 		       e.kind AS kind, e.count AS count, e.typeOnly AS typeOnly, e.ambiguous AS ambiguous
-		ORDER BY source, target`, map[string]any{"repo": repo, "paths": paths})
+		ORDER BY source, target`, map[string]any{"repo": params["repo"], "paths": paths})
 	if err != nil {
 		return nil, fmt.Errorf("read imports: %w", err)
 	}
@@ -218,12 +240,16 @@ const (
 )
 
 // Neighborhood selects the nodes within some distance of a start node, all of
-// the same kind.
+// the same kind. For functions, Both means the callers with their callers and the
+// callees with their callees, but not the other callers of a callee: following
+// calls back and forth soon reaches everything.
 type Neighborhood struct {
 	Node      string // id
 	Depth     int
 	Direction Direction
 	Limit     int // maximum number of nodes, including the start node
+	// MinConfidence is the least confidence of the calls to follow; empty means any.
+	MinConfidence string
 }
 
 // Neighbors returns the start node, the nodes at most Depth edges away from it
@@ -235,19 +261,31 @@ func (c *Client) Neighbors(ctx context.Context, repo string, h Neighborhood) (*G
 	if !ok {
 		return nil, ErrNodeNotFound
 	}
-	left, right := "-", "-"
+	// Each way is followed on its own.
+	var ways []string
 	switch h.Direction {
 	case In:
-		left = "<-"
+		ways = []string{"<-[e:%s]-"}
 	case Out:
-		right = "->"
+		ways = []string{"-[e:%s]->"}
 	case Both:
+		ways = []string{"-[e:%s]-"}
+		if kind.label == functionKind.label {
+			ways = []string{"<-[e:%s]-", "-[e:%s]->"}
+		}
 	default:
 		return nil, fmt.Errorf("unknown direction %q", h.Direction)
 	}
+	query := func(name string, value any, limit int) map[string]any {
+		return map[string]any{"repo": repo, "confidences": confidences(h.MinConfidence), name: value, "limit": limit}
+	}
+	where := ""
+	if kind.label == functionKind.label {
+		where = ` AND e.confidence IN $confidences`
+	}
 	g := &Graph{}
 	var err error
-	g.Nodes, err = kind.nodes(ctx, c, kind.key+` = $key`, map[string]any{"repo": repo, "key": start, "limit": 1})
+	g.Nodes, err = kind.nodes(ctx, c, kind.key+` = $key`, query("key", start, 1))
 	if err != nil {
 		return nil, err
 	}
@@ -256,34 +294,47 @@ func (c *Client) Neighbors(ctx context.Context, repo string, h Neighborhood) (*G
 	}
 	// Level by level, as the number of paths explodes in dense graphs.
 	seen := map[string]bool{start: true}
-	level := []string{start}
+	reached := make([]map[string]bool, len(ways)) // by each way
+	levels := make([][]string, len(ways))
+	for i := range ways {
+		reached[i] = map[string]bool{start: true}
+		levels[i] = []string{start}
+	}
 	for range h.Depth {
-		records, err := c.read(ctx, `
-			MATCH (from:`+kind.label+` {repo: $repo})`+left+`[:`+kind.edge+`]`+right+`(n:`+kind.label+`)
-			WHERE `+strings.ReplaceAll(kind.key, "n.", "from.")+` IN $level
-			RETURN DISTINCT `+kind.key+` AS key`, map[string]any{"repo": repo, "level": level})
-		if err != nil {
-			return nil, fmt.Errorf("read neighbors: %w", err)
-		}
-		level = []string{}
-		for _, rec := range records {
-			if key := get[string](rec, "key"); !seen[key] {
-				seen[key] = true
-				level = append(level, key)
+		fresh := []string{}
+		for i, way := range ways {
+			if len(levels[i]) == 0 {
+				continue
+			}
+			records, err := c.read(ctx, `
+				MATCH (from:`+kind.label+` {repo: $repo})`+fmt.Sprintf(way, kind.edge)+`(n:`+kind.label+`)
+				WHERE `+strings.ReplaceAll(kind.key, "n.", "from.")+` IN $level`+where+`
+				RETURN DISTINCT `+kind.key+` AS key`, query("level", levels[i], 0))
+			if err != nil {
+				return nil, fmt.Errorf("read neighbors: %w", err)
+			}
+			levels[i] = nil
+			for _, rec := range records {
+				key := get[string](rec, "key")
+				if !reached[i][key] {
+					reached[i][key] = true
+					levels[i] = append(levels[i], key)
+				}
+				if !seen[key] {
+					seen[key] = true
+					fresh = append(fresh, key)
+				}
 			}
 		}
-		if len(level) == 0 {
-			break
-		}
-		if room := h.Limit - len(g.Nodes); room > 0 {
-			nodes, err := kind.nodes(ctx, c, kind.key+` IN $keys`, map[string]any{"repo": repo, "keys": level, "limit": room})
+		if room := h.Limit - len(g.Nodes); room > 0 && len(fresh) > 0 {
+			nodes, err := kind.nodes(ctx, c, kind.key+` IN $keys`, query("keys", fresh, room))
 			if err != nil {
 				return nil, err
 			}
 			g.Nodes = append(g.Nodes, nodes...)
 		}
 	}
-	if g.Edges, err = kind.edges(ctx, c, repo, g.Nodes); err != nil {
+	if g.Edges, err = kind.edges(ctx, c, g.Nodes, query("key", start, 0)); err != nil {
 		return nil, err
 	}
 	g.Total = Total{Nodes: len(seen), Edges: len(g.Edges)}
@@ -303,6 +354,10 @@ type Stats struct {
 	Packages    PackageStats     `json:"packages"`
 	// Dependencies lists what the manifests of the repo declare, by name.
 	Dependencies []DeclaredDependency `json:"dependencies"`
+	Functions    int                  `json:"functions"`
+	Types        int                  `json:"types"`
+	CallEdges    CallEdgeCounts       `json:"callEdges"`
+	CallSites    CallCounts           `json:"callSites"`
 }
 
 type LanguageStats struct {
@@ -376,12 +431,17 @@ func (c *Client) RepoStats(ctx context.Context, repo string) (*Stats, error) {
 	if err := c.packageStats(ctx, repo, s); err != nil {
 		return nil, err
 	}
+	if err := c.callStats(ctx, repo, s); err != nil {
+		return nil, err
+	}
 	return s, nil
 }
 
 const (
-	kindFile    = "file"
-	kindPackage = "package"
+	kindFile     = "file"
+	kindPackage  = "package"
+	kindFunction = "function"
+	kindType     = "type"
 )
 
 func fileNodeID(path string) string { return kindFile + ":" + path }
@@ -395,6 +455,10 @@ func parseNodeID(id string) (kind nodeKind, key string, ok bool) {
 	case kindPackage:
 		language, pkg, _ := strings.Cut(key, ":")
 		return packageKind, key, language != "" && pkg != ""
+	case kindFunction:
+		return functionKind, key, strings.Contains(key, "#")
+	case kindType:
+		return typeKind, key, strings.Contains(key, "#")
 	}
 	return nodeKind{}, "", false
 }
