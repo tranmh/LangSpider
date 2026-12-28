@@ -7,8 +7,8 @@ Status values: pending, coding, in review, fixing, done.
 | # | Step | Status | Commit | Notes |
 |---|------|--------|--------|-------|
 | 1 | Scaffolding: Go module, docker-compose (Neo4j), Makefile, schema, health endpoint, Vite shell | done | 78e54ba | neo4j-go-driver v6, Neo4j 5.26 community + APOC, React 19 / Vite 8 |
-| 2 | Repo walk + tree-sitter extraction for Go and TS/JS; files graph end to end | done | (next log line) | go-tree-sitter 0.25; edges match the TypeScript compiler on 3 repos and an independent Go resolver on 3 repos | |
-| 3 | UI shell with Sigma canvas on the files view | pending | | |
+| 2 | Repo walk + tree-sitter extraction for Go and TS/JS; files graph end to end | done | 55fc828 | go-tree-sitter 0.25; edges match the TypeScript compiler on 3 repos and an independent Go resolver on 3 repos | |
+| 3 | UI shell with Sigma canvas on the files view | done | (next log line) | sigma 4.1, graphology 0.26; ~60 fps on 2,000 nodes with a GPU (agent-measured) | |
 | 4 | Remaining languages (Python, PHP, C, C++, C#), manifests, package graph | pending | | |
 | 5 | Call graph extraction/resolution for all languages; calls view | pending | | |
 | 6 | Built-in questions + Cypher console | pending | | |
@@ -24,3 +24,8 @@ Status values: pending, coding, in review, fixing, done.
   - Decisions: `build/` dirs are skipped only outside git work trees (tracked `build/` often holds scripts); cross-origin POST/DELETE are rejected (no login); a Go import links to every non-test file of the imported package, so Go file graphs are dense by design (the package view in step 4 is the readable one).
   - Known gaps: TS grammar reports syntax errors on some newer syntax (imports survive; may cost definitions/calls in step 5); `declare module "../x"`, package.json `imports` (`#x`), bundler-only aliases, Go build tags and `replace` directives are not resolved; git submodules are skipped; the one-ingest-per-repo lock is per process.
   - Carry forward: add a Host-header check (DNS rebinding) before the Cypher console and `claude -p` land (steps 6/7).
+- 2026-12-28: step 2 committed (55fc828); step 3 handed to Opus.
+- 2026-12-28: for step 4, C and C++ are tested on public repos cloned by URL (planned: zlib and redis for C, leveldb and fmt for C++), since the local repos have only a few C/C++ files.
+- 2026-12-28: step 3 reviewed from screenshots and a rebuild. Three findings sent back and fixed: directory colouring left hubs in a grey "Other" group (aqaa 38% of files, now 9%; ranking now uses file share plus import share, `/stats` directories gained `importedBy`); labels overlapped (the scene now places labels itself with collision checks); double-click expand verified with real double-clicks (2,000 → 2,122 files on openpairing2).
+  - Added API: `GET /api/repos/{id}/neighbors`, `GET /api/repos/{id}/stats`; `/graph?lang=` takes a comma-separated list.
+  - Known weak spots: "(rest)" directory groups are broad; software rendering (no GPU) is choppy on the big graphs; no frontend unit tests; JS bundle is 762 kB.

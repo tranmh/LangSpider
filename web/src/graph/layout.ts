@@ -1,0 +1,178 @@
+import { UndirectedGraph } from "graphology";
+import forceAtlas2, { type ForceAtlas2Settings } from "graphology-layout-forceatlas2";
+import noverlap from "graphology-layout-noverlap";
+import FA2Worker from "graphology-layout-forceatlas2/worker";
+import type { GraphNode } from "../api";
+import { edgeWeights, seededRandom, type LoadedGraph } from "./model";
+
+export type Point = { x: number; y: number };
+
+const GOLDEN_ANGLE = Math.PI * (3 - Math.sqrt(5));
+
+/**
+ * Starting positions: each community is a disc, and the discs are spread over a
+ * larger one, biggest in the centre. The force layout then has little to untangle.
+ */
+export function initialPositions(g: LoadedGraph): Map<string, Point> {
+  const random = seededRandom(7);
+  const members = new Map<number, string[]>();
+  for (const [id, c] of g.communities) {
+    if (!members.has(c)) members.set(c, []);
+    members.get(c)!.push(id);
+  }
+  const positions = new Map<string, Point>();
+  let placed = 0;
+  for (const [i, c] of [...members.keys()].sort((a, b) => a - b).entries()) {
+    const ids = members.get(c)!;
+    const distance = i === 0 ? 0 : 14 * Math.sqrt(placed + ids.length);
+    const cx = distance * Math.cos(i * GOLDEN_ANGLE);
+    const cy = distance * Math.sin(i * GOLDEN_ANGLE);
+    placed += ids.length;
+    ids.forEach((id, j) => {
+      const r = 9 * Math.sqrt(j) + random();
+      positions.set(id, { x: cx + r * Math.cos(j * GOLDEN_ANGLE), y: cy + r * Math.sin(j * GOLDEN_ANGLE) });
+    });
+  }
+  return positions;
+}
+
+export function boundingBox(points: Iterable<Point>) {
+  const box = { x1: Infinity, x2: -Infinity, y1: Infinity, y2: -Infinity };
+  for (const p of points) {
+    box.x1 = Math.min(box.x1, p.x);
+    box.x2 = Math.max(box.x2, p.x);
+    box.y1 = Math.min(box.y1, p.y);
+    box.y2 = Math.max(box.y2, p.y);
+  }
+  return box;
+}
+
+/** Positions for nodes added around a node, spiralling outwards from it. */
+export function positionsAround(center: Point, ids: string[], spacing: number): Map<string, Point> {
+  return new Map(
+    ids.map((id, i) => {
+      const r = spacing * Math.sqrt(i + 6);
+      return [id, { x: center.x + r * Math.cos(i * GOLDEN_ANGLE), y: center.y + r * Math.sin(i * GOLDEN_ANGLE) }];
+    }),
+  );
+}
+
+/**
+ * Files without any import say nothing in a force layout except clutter, so
+ * they are parked in rows below the graph, grouped by path.
+ */
+export function shelfPositions(isolated: GraphNode[], positions: Map<string, Point>): void {
+  if (isolated.length === 0) return;
+  const { x1, x2, y1 } = positions.size > 0 ? boundingBox(positions.values()) : { x1: 0, x2: 100, y1: 0 };
+  const n = isolated.length;
+  const total = positions.size + n;
+  const columns = positions.size === 0 ? Math.ceil(Math.sqrt(n * 1.6)) : Math.max(24, Math.ceil(Math.sqrt(total) * 1.6));
+  const step = (x2 - x1) / columns;
+  const width = Math.min(n, columns) - 1;
+  isolated.forEach((node, i) => {
+    positions.set(node.id, {
+      x: (x1 + x2) / 2 + ((i % columns) - width / 2) * step,
+      y: y1 - (3 + Math.floor(i / columns)) * step,
+    });
+  });
+}
+
+export function removeOverlaps(positions: Map<string, Point>, radius: (id: string) => number) {
+  const graph = new UndirectedGraph<Point & { size: number }>();
+  for (const [id, p] of positions) graph.addNode(id, { ...p, size: radius(id) });
+  const moved = noverlap(graph, { maxIterations: 120, settings: { margin: 0, ratio: 1, expansion: 1.05 } });
+  for (const id in moved) positions.set(id, moved[id]);
+}
+
+function settingsFor(order: number): ForceAtlas2Settings {
+  return {
+    ...forceAtlas2.inferSettings(order),
+    barnesHutOptimize: order > 1000,
+    barnesHutTheta: 0.8,
+    linLogMode: true,
+    outboundAttractionDistribution: false,
+    strongGravityMode: false,
+    gravity: 1,
+    scalingRatio: 4,
+  };
+}
+
+/** Runs ForceAtlas2 in a web worker until the graph stops moving. */
+export class ForceLayout {
+  private worker?: FA2Worker;
+
+  constructor(
+    private readonly onMove: (positions: Map<string, Point>, settled: boolean) => void,
+    private readonly onRunning: (running: boolean) => void,
+  ) {}
+
+  get running() {
+    return this.worker !== undefined;
+  }
+
+  start(g: LoadedGraph, positions: Map<string, Point>) {
+    this.stop();
+    const graph = new UndirectedGraph<Point, { weight: number }>();
+    const weights = edgeWeights(g.edges.values());
+    for (const [id, p] of positions) graph.addNode(id, { ...p });
+    for (const e of g.edges.values()) {
+      if (e.source === e.target || !graph.hasNode(e.source) || !graph.hasNode(e.target)) continue;
+      const weight = weights.get(e.id)! * (e.typeOnly ? 0.6 : 1);
+      graph.updateEdge(e.source, e.target, (attr) => ({ weight: (attr.weight ?? 0) + weight }));
+    }
+    if (graph.size === 0) return;
+
+    const worker = new FA2Worker(graph, { settings: settingsFor(graph.order) });
+    // Mostly bounded by iterations, so that a reload ends in the same picture.
+    const maxIterations = Math.min(2000, Math.max(500, 1_000_000 / graph.order));
+    const deadline = performance.now() + 15_000;
+    let iterations = 0;
+    let calm = 0;
+    let previous: Float64Array | undefined;
+    let frame = 0;
+    const publish = (settled: boolean) => {
+      frame = 0;
+      this.onMove(new Map(graph.mapNodes((id, attr) => [id, { x: attr.x, y: attr.y }])), settled);
+    };
+    graph.on("eachNodeAttributesUpdated", () => {
+      iterations++;
+      frame ||= requestAnimationFrame(() => publish(false));
+      if (iterations % 10 === 0) {
+        const current = new Float64Array(graph.order * 2);
+        let i = 0;
+        graph.forEachNode((_, attr) => {
+          current[i++] = attr.x;
+          current[i++] = attr.y;
+        });
+        calm = previous && relativeMotion(previous, current) < 0.001 ? calm + 1 : 0;
+        previous = current;
+      }
+      if (iterations >= maxIterations || (iterations > 200 && calm >= 3) || performance.now() > deadline) {
+        cancelAnimationFrame(frame);
+        publish(true);
+        // The worker's own handler still needs its state until it returns.
+        queueMicrotask(() => this.worker === worker && this.stop());
+      }
+    });
+    this.worker = worker;
+    this.onRunning(true);
+    worker.start();
+  }
+
+  stop() {
+    if (!this.worker) return;
+    this.worker.kill();
+    this.worker = undefined;
+    this.onRunning(false);
+  }
+}
+
+/** Mean distance moved, relative to the size of the graph. */
+function relativeMotion(a: Float64Array, b: Float64Array): number {
+  let [moved, spread] = [0, 0];
+  for (let i = 0; i < a.length; i += 2) {
+    moved += Math.hypot(a[i] - b[i], a[i + 1] - b[i + 1]);
+    spread += Math.hypot(b[i], b[i + 1]);
+  }
+  return moved / (spread || 1);
+}

@@ -1,0 +1,113 @@
+import { useState } from "react";
+import type { GraphNode, Repo } from "../api";
+import { count, plural } from "../format";
+import type { Theme } from "../theme";
+import { isRunning, type IngestJob } from "../hooks";
+import { Icon, Logo } from "./Icon";
+import { Popover } from "./Popover";
+import { SearchBox } from "./SearchBox";
+
+type Props = {
+  repos: Repo[];
+  repo: Repo | undefined;
+  job: IngestJob | undefined;
+  nodes: GraphNode[];
+  truncated: boolean;
+  theme: Theme;
+  onRepo: (id: string) => void;
+  onAdd: () => void;
+  onDelete: (repo: Repo) => void;
+  onNode: (id: string) => void;
+  onTheme: () => void;
+};
+
+export function TopBar(props: Props) {
+  const { job, theme } = props;
+  const progress = job?.event && job.event.total > 0 ? ` ${Math.round((100 * job.event.done) / job.event.total)}%` : "";
+  return (
+    <header className="topbar">
+      <h1>
+        <Logo /> LangSpider
+      </h1>
+      <RepoPicker {...props} />
+      <button className="button" onClick={props.onAdd}>
+        {isRunning(job) ? (
+          <>
+            <span className="spinner" /> Analysing{progress}
+          </>
+        ) : (
+          <>
+            <Icon name="plus" size={14} /> Add repo
+          </>
+        )}
+      </button>
+      <nav className="segmented" aria-label="Graph">
+        <button aria-pressed="true">Files</button>
+        <button disabled title="The package graph is not available yet">
+          Packages <small>soon</small>
+        </button>
+        <button disabled title="The call graph is not available yet">
+          Calls <small>soon</small>
+        </button>
+      </nav>
+      <SearchBox nodes={props.nodes} truncated={props.truncated} onPick={props.onNode} />
+      <button
+        className="icon-button"
+        onClick={props.onTheme}
+        aria-label={theme === "dark" ? "Use the light theme" : "Use the dark theme"}
+        title={theme === "dark" ? "Light theme" : "Dark theme"}
+      >
+        <Icon name={theme === "dark" ? "sun" : "moon"} />
+      </button>
+    </header>
+  );
+}
+
+function RepoPicker({ repos, repo, onRepo, onDelete }: Props) {
+  const [open, setOpen] = useState(false);
+  return (
+    <div className="repo-picker">
+      <button className="button" aria-expanded={open} onClick={() => setOpen(!open)} disabled={repos.length === 0}>
+        <span className="repo-name">{repo?.name ?? "Repositories"}</span>
+        <Icon name="chevron" size={14} />
+      </button>
+      {open && (
+        <Popover className="menu" onClose={() => setOpen(false)}>
+          <ul>
+            {repos.map((r) => (
+              <li key={r.id} className={r.id === repo?.id ? "is-active" : ""}>
+                <button
+                  className="menu-item"
+                  onClick={() => {
+                    setOpen(false);
+                    onRepo(r.id);
+                  }}
+                >
+                  <span className="menu-line">
+                    <strong>{r.name}</strong>
+                    <span className="num muted">{plural(r.files, "file")}</span>
+                  </span>
+                  <span className="mono muted menu-url" title={r.commit && `Commit ${r.commit}`}>
+                    {r.url}
+                  </span>
+                </button>
+                <button
+                  className="icon-button"
+                  aria-label={`Delete ${r.name}`}
+                  title="Delete graph"
+                  onClick={() => {
+                    setOpen(false);
+                    onDelete(r);
+                  }}
+                >
+                  <Icon name="trash" />
+                </button>
+              </li>
+            ))}
+          </ul>
+          <p className="menu-foot">{count(repos.length)} in the database</p>
+        </Popover>
+      )}
+    </div>
+  );
+}

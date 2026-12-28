@@ -1,6 +1,7 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -8,6 +9,7 @@ import (
 	"log"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"langspider/internal/graph"
@@ -18,6 +20,8 @@ import (
 type GraphReader interface {
 	ListRepos(ctx context.Context) ([]graph.Repo, error)
 	FileGraph(ctx context.Context, repo string, filter graph.FileFilter) (*graph.Graph, error)
+	Neighbors(ctx context.Context, repo string, n graph.Neighborhood) (*graph.Graph, error)
+	RepoStats(ctx context.Context, repo string) (*graph.Stats, error)
 }
 
 // Ingester manages ingests. *ingest.Manager implements it.
@@ -30,6 +34,7 @@ type Ingester interface {
 const (
 	defaultNodeLimit = 2000
 	maxNodeLimit     = 10000
+	maxNeighborDepth = 3
 	sseInterval      = 100 * time.Millisecond // minimum time between progress events
 	sseKeepAlive     = 15 * time.Second
 )
@@ -152,26 +157,82 @@ func handleGraph(db GraphReader) http.HandlerFunc {
 			writeError(w, http.StatusBadRequest, "unknown view: only files is supported")
 			return
 		}
-		limit := defaultNodeLimit
-		if s := q.Get("limit"); s != "" {
-			n, err := strconv.Atoi(s)
-			if err != nil || n < 1 {
-				writeError(w, http.StatusBadRequest, "limit must be a positive integer")
-				return
-			}
-			limit = min(n, maxNodeLimit)
+		limit, ok := parseLimit(w, q.Get("limit"))
+		if !ok {
+			return
+		}
+		var languages []string
+		if s := q.Get("lang"); s != "" {
+			languages = strings.Split(s, ",")
 		}
 		g, err := db.FileGraph(r.Context(), r.PathValue("id"), graph.FileFilter{
-			Language: q.Get("lang"), PathPrefix: q.Get("pathPrefix"), Limit: limit,
+			Languages: languages, PathPrefix: q.Get("pathPrefix"), Limit: limit,
 		})
-		switch {
-		case errors.Is(err, graph.ErrNotFound):
-			writeError(w, http.StatusNotFound, err.Error())
-		case err != nil:
-			serverError(w, r, err)
-		default:
-			writeJSON(w, http.StatusOK, g)
+		writeResult(w, r, g, err)
+	}
+}
+
+func handleNeighbors(db GraphReader) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		path, ok := graph.FilePath(q.Get("node"))
+		if !ok {
+			writeError(w, http.StatusBadRequest, "node must be the id of a file: file:<path>")
+			return
 		}
+		depth := 1
+		if s := q.Get("depth"); s != "" {
+			var err error
+			if depth, err = strconv.Atoi(s); err != nil || depth < 1 || depth > maxNeighborDepth {
+				writeError(w, http.StatusBadRequest, fmt.Sprintf("depth must be between 1 and %d", maxNeighborDepth))
+				return
+			}
+		}
+		direction := graph.Direction(cmp.Or(q.Get("direction"), string(graph.Both)))
+		if direction != graph.In && direction != graph.Out && direction != graph.Both {
+			writeError(w, http.StatusBadRequest, "direction must be in, out or both")
+			return
+		}
+		limit, ok := parseLimit(w, q.Get("limit"))
+		if !ok {
+			return
+		}
+		g, err := db.Neighbors(r.Context(), r.PathValue("id"), graph.Neighborhood{
+			Path: path, Depth: depth, Direction: direction, Limit: limit,
+		})
+		writeResult(w, r, g, err)
+	}
+}
+
+func handleStats(db GraphReader) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		s, err := db.RepoStats(r.Context(), r.PathValue("id"))
+		writeResult(w, r, s, err)
+	}
+}
+
+// parseLimit answers the request itself and returns false if s is invalid.
+func parseLimit(w http.ResponseWriter, s string) (limit int, ok bool) {
+	if s == "" {
+		return defaultNodeLimit, true
+	}
+	n, err := strconv.Atoi(s)
+	if err != nil || n < 1 {
+		writeError(w, http.StatusBadRequest, "limit must be a positive integer")
+		return 0, false
+	}
+	return min(n, maxNodeLimit), true
+}
+
+// writeResult answers with the outcome of a query.
+func writeResult(w http.ResponseWriter, r *http.Request, v any, err error) {
+	switch {
+	case errors.Is(err, graph.ErrNotFound), errors.Is(err, graph.ErrNodeNotFound):
+		writeError(w, http.StatusNotFound, err.Error())
+	case err != nil:
+		serverError(w, r, err)
+	default:
+		writeJSON(w, http.StatusOK, v)
 	}
 }
 

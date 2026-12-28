@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -17,6 +18,7 @@ import (
 type fakeGraph struct {
 	repo   string
 	filter graph.FileFilter
+	hood   graph.Neighborhood
 }
 
 func (f *fakeGraph) Ping(context.Context) error { return nil }
@@ -34,6 +36,22 @@ func (f *fakeGraph) FileGraph(_ context.Context, repo string, filter graph.FileF
 		return nil, errors.New("db down")
 	}
 	return &graph.Graph{Nodes: []graph.Node{}, Edges: []graph.Edge{}}, nil
+}
+
+func (f *fakeGraph) Neighbors(_ context.Context, repo string, n graph.Neighborhood) (*graph.Graph, error) {
+	f.repo, f.hood = repo, n
+	if n.Path == "missing.go" {
+		return nil, graph.ErrNodeNotFound
+	}
+	return &graph.Graph{Nodes: []graph.Node{}, Edges: []graph.Edge{}}, nil
+}
+
+func (f *fakeGraph) RepoStats(_ context.Context, repo string) (*graph.Stats, error) {
+	if repo == "missing" {
+		return nil, graph.ErrNotFound
+	}
+	return &graph.Stats{Files: 1, LOC: 9, ImportEdges: 2, Languages: []graph.LanguageStats{{Name: "go", Files: 1, LOC: 9}},
+		Directories: []graph.DirectoryStats{{Path: "a", Files: 1, ImportedBy: 2}}}, nil
 }
 
 type fakeIngester struct {
@@ -87,6 +105,17 @@ func TestRepoRoutes(t *testing.T) {
 		{"GET", "/api/repos/a-1/graph?limit=x", "", 400, `limit`},
 		{"GET", "/api/repos/missing/graph", "", 404, `{"error":"repo not found"}`},
 		{"GET", "/api/repos/broken/graph", "", 500, `{"error":"db down"}`},
+		{"GET", "/api/repos/a-1/neighbors?node=file:a.go", "", 200, `{"nodes":[],"edges":[],"total":{"nodes":0,"edges":0},"truncated":false}`},
+		{"GET", "/api/repos/a-1/neighbors", "", 400, `node must be`},
+		{"GET", "/api/repos/a-1/neighbors?node=file:", "", 400, `node must be`},
+		{"GET", "/api/repos/a-1/neighbors?node=function:a.go", "", 400, `node must be`},
+		{"GET", "/api/repos/a-1/neighbors?node=file:a.go&depth=4", "", 400, `depth must be`},
+		{"GET", "/api/repos/a-1/neighbors?node=file:a.go&depth=0", "", 400, `depth must be`},
+		{"GET", "/api/repos/a-1/neighbors?node=file:a.go&direction=up", "", 400, `direction must be`},
+		{"GET", "/api/repos/a-1/neighbors?node=file:a.go&limit=-1", "", 400, `limit`},
+		{"GET", "/api/repos/a-1/neighbors?node=file:missing.go", "", 404, `{"error":"node not found"}`},
+		{"GET", "/api/repos/a-1/stats", "", 200, `{"files":1,"loc":9,"importEdges":2,"languages":[{"name":"go","files":1,"loc":9}],"directories":[{"path":"a","files":1,"importedBy":2}]}`},
+		{"GET", "/api/repos/missing/stats", "", 404, `{"error":"repo not found"}`},
 	}
 	h := newHandler(&fakeGraph{}, fakeIngester{}, fstest.MapFS{})
 	for _, tt := range tests {
@@ -101,13 +130,28 @@ func TestRepoRoutes(t *testing.T) {
 func TestGraphFilter(t *testing.T) {
 	for query, want := range map[string]graph.FileFilter{
 		"": {Limit: 2000},
-		"?view=files&lang=go&pathPrefix=a%2Fb&limit=5": {Language: "go", PathPrefix: "a/b", Limit: 5},
-		"?limit=999999": {Limit: 10000},
+		"?view=files&lang=go&pathPrefix=a%2Fb&limit=5": {Languages: []string{"go"}, PathPrefix: "a/b", Limit: 5},
+		"?limit=999999":   {Limit: 10000},
+		"?lang=go,python": {Languages: []string{"go", "python"}, Limit: 2000},
 	} {
 		db := &fakeGraph{}
 		newHandler(db, nil, fstest.MapFS{}).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", "/api/repos/r/graph"+query, nil))
-		if db.repo != "r" || db.filter != want {
+		if db.repo != "r" || !reflect.DeepEqual(db.filter, want) {
 			t.Errorf("%q: got %q %+v, want %+v", query, db.repo, db.filter, want)
+		}
+	}
+}
+
+func TestNeighborParams(t *testing.T) {
+	for query, want := range map[string]graph.Neighborhood{
+		"node=file:a%2Fb.go":                                {Path: "a/b.go", Depth: 1, Direction: graph.Both, Limit: 2000},
+		"node=file:a:b.go&depth=3&direction=in&limit=7":     {Path: "a:b.go", Depth: 3, Direction: graph.In, Limit: 7},
+		"node=file:a.go&depth=2&direction=out&limit=999999": {Path: "a.go", Depth: 2, Direction: graph.Out, Limit: 10000},
+	} {
+		db := &fakeGraph{}
+		newHandler(db, nil, fstest.MapFS{}).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", "/api/repos/r/neighbors?"+query, nil))
+		if db.repo != "r" || db.hood != want {
+			t.Errorf("%q: got %q %+v, want %+v", query, db.repo, db.hood, want)
 		}
 	}
 }

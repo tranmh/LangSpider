@@ -106,7 +106,8 @@ func TestReplaceAndRead(t *testing.T) {
 		truncated bool
 	}{
 		{FileFilter{Limit: 2}, []string{"a/hub.go", "a/one.go"}, 2, Total{5, 4}, true},
-		{FileFilter{Language: "typescript", Limit: 9}, []string{"b/x.ts", "b/lonely.ts"}, 0, Total{2, 0}, false},
+		{FileFilter{Languages: []string{"typescript"}, Limit: 9}, []string{"b/x.ts", "b/lonely.ts"}, 0, Total{2, 0}, false},
+		{FileFilter{Languages: []string{"typescript", "go"}, Limit: 9}, []string{"a/hub.go", "a/one.go", "a/two.go", "b/x.ts", "b/lonely.ts"}, 4, Total{5, 4}, false},
 		{FileFilter{PathPrefix: "a/", Limit: 9}, []string{"a/hub.go", "a/one.go", "a/two.go"}, 3, Total{3, 3}, false},
 		{FileFilter{PathPrefix: "' OR true //", Limit: 9}, nil, 0, Total{}, false},
 	} {
@@ -123,6 +124,46 @@ func TestReplaceAndRead(t *testing.T) {
 		}
 	}
 
+	for _, tt := range []struct {
+		n         Neighborhood
+		nodes     []string
+		edges     int
+		total     Total
+		truncated bool
+	}{
+		{Neighborhood{"b/x.ts", 1, Out, 9}, []string{"b/x.ts", "a/hub.go"}, 1, Total{2, 1}, false},
+		{Neighborhood{"b/x.ts", 1, In, 9}, []string{"b/x.ts"}, 0, Total{1, 0}, false},
+		{Neighborhood{"b/x.ts", 3, Out, 9}, []string{"b/x.ts", "a/hub.go", "a/one.go"}, 3, Total{3, 3}, false},
+		{Neighborhood{"b/x.ts", 2, Both, 9}, []string{"b/x.ts", "a/hub.go", "a/one.go", "a/two.go"}, 4, Total{4, 4}, false},
+		{Neighborhood{"b/x.ts", 2, Both, 3}, []string{"b/x.ts", "a/hub.go", "a/one.go"}, 3, Total{4, 3}, true},
+	} {
+		g, err := c.Neighbors(ctx, id, tt.n)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var paths []string
+		for _, n := range g.Nodes {
+			paths = append(paths, n.Path)
+		}
+		if !reflect.DeepEqual(paths, tt.nodes) || len(g.Edges) != tt.edges || g.Total != tt.total || g.Truncated != tt.truncated {
+			t.Errorf("%+v: got %v, %d edges, %+v, truncated %v", tt.n, paths, len(g.Edges), g.Total, g.Truncated)
+		}
+	}
+	if _, err := c.Neighbors(ctx, id, Neighborhood{"nope.go", 1, Both, 9}); !errors.Is(err, ErrNodeNotFound) {
+		t.Errorf("neighbors of a missing file: %v", err)
+	}
+
+	stats, err := c.RepoStats(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantStats := &Stats{Files: 5, LOC: 20, ImportEdges: 4,
+		Languages:   []LanguageStats{{"go", 3, 13}, {"typescript", 2, 7}},
+		Directories: []DirectoryStats{{"a", 3, 4}, {"b", 2, 0}}}
+	if !reflect.DeepEqual(stats, wantStats) {
+		t.Errorf("stats: got %+v, want %+v", stats, wantStats)
+	}
+
 	if found, err := c.DeleteRepo(ctx, id); !found || err != nil {
 		t.Errorf("delete: %v, %v", found, err)
 	}
@@ -131,6 +172,9 @@ func TestReplaceAndRead(t *testing.T) {
 	}
 	if _, err := c.FileGraph(ctx, id, FileFilter{Limit: 1}); !errors.Is(err, ErrNotFound) {
 		t.Errorf("deleted repo: %v", err)
+	}
+	if _, err := c.RepoStats(ctx, id); !errors.Is(err, ErrNotFound) {
+		t.Errorf("stats of a deleted repo: %v", err)
 	}
 	left, err := c.read(ctx, `MATCH (n:File {repo: $repo}) RETURN n`, map[string]any{"repo": id})
 	if err != nil || len(left) > 0 {
