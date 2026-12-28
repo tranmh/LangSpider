@@ -70,3 +70,4 @@ Status values: pending, coding, in review, fixing, done.
   - Fresh-copy check (agent-run): `make up`, `make build`, `serve`, CLI ingest of cobra and UI ingest of zustand worked from a clean copy against its own empty Neo4j.
   - Not done: an Ask screenshot answered through a built-in question (the retake would have exceeded the limit on real model calls).
   - Open after step 8: no automated frontend tests; Anthropic API provider never run against the real API; call recall measured for Go only; some label overlaps remain in "Most connected" on redis and in chain pictures.
+- 2026-12-29: step 8 committed (23e4402). All eight steps done.
