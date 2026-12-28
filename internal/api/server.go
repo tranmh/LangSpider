@@ -1,0 +1,100 @@
+// Package api serves the HTTP API and the embedded web UI.
+package api
+
+import (
+	"context"
+	"embed"
+	"encoding/json"
+	"io/fs"
+	"log"
+	"net/http"
+	"strings"
+	"time"
+)
+
+// dist holds the built frontend. Only .gitkeep is committed, so the Go build
+// works before the frontend has been built; "all:" is needed to embed dotfiles.
+//
+//go:embed all:dist
+var dist embed.FS
+
+// Pinger reports database connectivity.
+type Pinger interface {
+	Ping(ctx context.Context) error
+}
+
+// NewHandler returns the handler for the API and the UI.
+func NewHandler(db Pinger) http.Handler {
+	ui, err := fs.Sub(dist, "dist")
+	if err != nil {
+		panic(err) // the path is a compile-time constant
+	}
+	return newHandler(db, ui)
+}
+
+func newHandler(db Pinger, ui fs.FS) http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/health", handleHealth(db))
+	mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "not found"})
+	})
+	mux.HandleFunc("/", handleUI(ui))
+	return mux
+}
+
+type neo4jHealth struct {
+	Connected bool   `json:"connected"`
+	Error     string `json:"error,omitempty"`
+}
+
+type health struct {
+	Status string      `json:"status"` // "ok" or "degraded"
+	Neo4j  neo4jHealth `json:"neo4j"`
+}
+
+// handleHealth always answers 200: the server itself is up, and the body says
+// whether Neo4j is.
+func handleHealth(db Pinger) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
+		defer cancel()
+		h := health{Status: "ok", Neo4j: neo4jHealth{Connected: true}}
+		if err := db.Ping(ctx); err != nil {
+			h = health{Status: "degraded", Neo4j: neo4jHealth{Error: err.Error()}}
+		}
+		writeJSON(w, http.StatusOK, h)
+	}
+}
+
+// handleUI serves static files and falls back to index.html for client-side
+// routes. Missing build assets are a 404 rather than HTML.
+func handleUI(ui fs.FS) http.HandlerFunc {
+	files := http.FileServerFS(ui)
+	return func(w http.ResponseWriter, r *http.Request) {
+		name := strings.TrimPrefix(r.URL.Path, "/")
+		if info, err := fs.Stat(ui, name); err == nil && !info.IsDir() {
+			files.ServeHTTP(w, r)
+			return
+		}
+		if strings.HasPrefix(name, "assets/") {
+			http.NotFound(w, r)
+			return
+		}
+		index, err := fs.ReadFile(ui, "index.html")
+		if err != nil {
+			http.Error(w, "frontend not built; run `make build`", http.StatusNotFound)
+			return
+		}
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.Header().Set("Cache-Control", "no-cache")
+		w.Write(index)
+	}
+}
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	if err := json.NewEncoder(w).Encode(v); err != nil {
+		log.Printf("write response: %v", err)
+	}
+}
