@@ -12,6 +12,8 @@ export function Popover({ className, style, onClose, children }: { className: st
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
       e.stopPropagation();
+      // The focus would be lost with what has it, so it goes back to the control.
+      if (ref.current?.contains(document.activeElement)) ref.current.parentElement?.querySelector("button")?.focus();
       close.current();
     };
     document.addEventListener("pointerdown", onPointer, true);

@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="none">
+  <!-- The mark of the header, see Icon.tsx, in a colour that shows on light and dark tabs. -->
+  <path d="M10 10L3.5 4M10 10l7-5M10 10l-6 6.5M10 10l6 5.5" stroke="#338ced" stroke-width="1.6" />
+  <g fill="#338ced">
+    <circle cx="10" cy="10" r="3.6" />
+    <circle cx="3.5" cy="4" r="2.1" />
+    <circle cx="17" cy="5" r="2.1" />
+    <circle cx="4" cy="16.5" r="2.1" />
+    <circle cx="16" cy="15.5" r="2.1" />
+  </g>
+</svg>

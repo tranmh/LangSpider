@@ -5,9 +5,10 @@ import type { Confidence, GraphNode } from "../api";
 import type { GraphColors } from "../theme";
 import type { SizeBy } from "../viewState";
 import { markOf, type Grouping, type Mark } from "./grouping";
-import { boundingBox, chainPositions, ForceLayout, initialPositions, layeredPositions, positionsAround, removeOverlaps, shelfPositions, type Point } from "./layout";
-import { edgeWeights, isFixed, multiplicity, type LoadedGraph } from "./model";
-import { canvasLabels, fullName } from "./names";
+import { lessMotion } from "../theme";
+import { boundingBox, chainPositions, ForceLayout, initialPositions, layeredPositions, listPositions, positionsAround, removeOverlaps, shelfPositions, type Columns, type Point } from "./layout";
+import { edgeWeights, isFixed, isList, multiplicity, type LoadedGraph } from "./model";
+import { canvasLabels, cutName, fullName, splitName, type PackageNames } from "./names";
 
 type NodeAttributes = Point & {
   size: number;
@@ -30,7 +31,7 @@ type EdgeAttributes = {
   litOpacity: number;
 };
 
-export type Appearance = { grouping: Grouping; sizeBy: SizeBy; colors: GraphColors };
+export type Appearance = { grouping: Grouping; names: PackageNames; sizeBy: SizeBy; colors: GraphColors };
 export type Filters = { typeOnly: boolean; isolated: boolean };
 export type Hover = { node: GraphNode; x: number; y: number };
 
@@ -55,8 +56,9 @@ const callInk: Record<Confidence, { opacity: number; size: number }> = {
 };
 const CAMERA_HOME = { x: 0.5, y: 0.5, angle: 0, ratio: 1 };
 const FIT_PADDING = 48;
-// Columns of functions reach into the corners: room for the bar above, and for labels.
-const COLUMNS_PADDING = { top: 72, right: 190 };
+// Columns reach into the corners: room for the bar above, and for the controls.
+const COLUMNS_PADDING = { top: 72, right: 60 };
+const MAX_COLUMN_SCALE = 1.25; // pixels per unit
 const RESULT_PADDING = { top: 72, right: 110 };
 const LABEL_SIZE = 11.5;
 const FOCUS_LABEL_SIZE = 13;
@@ -225,6 +227,11 @@ export class Scene {
   private labelLimit = Infinity;
   private labeled = new Set<string>();
   private labelsStale = false;
+  /** Set if the nodes are in columns, which marks and labels have to fit into. */
+  private columns?: Columns;
+  private columnScale = 0; // pixels per unit that they are made for
+  private labels = new Map<string, string>(); // in full
+  private readonly sizes = new Map<string, number>(); // of the marks if there is room
   private readonly labelWidths = new Map<string, number>();
   private readonly textMeasure = document.createElement("canvas").getContext("2d")!;
 
@@ -272,13 +279,17 @@ export class Scene {
       this.labelsStale = true;
     });
     // Positions on screen are only up to date after rendering.
-    this.sigma.on("afterRender", () => this.labelsStale && this.placeLabels());
+    this.sigma.on("afterRender", () => this.labelsStale && !this.fitIntoColumns() && this.placeLabels());
     this.resize = new ResizeObserver(() => {
       if (container.offsetWidth === 0 || container.offsetHeight === 0) return;
       this.sigma.resize();
       clearTimeout(this.refit);
       // The drawer takes room from the canvas; a view that the user chose stays.
-      this.refit = window.setTimeout(() => this.data && this.cameraGoal && !this.cameraGoal.node && !this.layout.running && this.fit(), 150);
+      this.refit = window.setTimeout(() => {
+        if (!this.data || !this.cameraGoal || this.cameraGoal.node || this.layout.running) return;
+        if (this.columns) this.move(this.arrange(this.data));
+        this.fit();
+      }, 150);
     });
     this.resize.observe(container);
   }
@@ -313,9 +324,10 @@ export class Scene {
     this.hovered = "";
     this.callbacks.onHover(undefined);
 
-    const chain = data.highlight?.chain;
+    this.labels = canvasLabels(data.nodes, this.appearance!.names);
+    this.columns = undefined;
     if (isFixed(data)) {
-      const fixed = chain ? chainPositions(chain) : layeredPositions(data, data.root!);
+      const fixed = this.arrange(data);
       this.shelve(data, fixed);
       this.draw(data, fixed);
       this.fit();
@@ -333,6 +345,20 @@ export class Scene {
       this.settle(settled);
       this.fit();
     } else this.startLayout();
+  }
+
+  /** Puts a chain, or what is around the root, into columns. */
+  private arrange(data: LoadedGraph): Map<string, Point> {
+    const { width, height } = this.sigma.getDimensions();
+    const frame = {
+      width: Math.max(300, width - FIT_PADDING - COLUMNS_PADDING.right),
+      height: Math.max(120, height - FIT_PADDING - COLUMNS_PADDING.top),
+      labelWidth: (id: string) => this.labelWidth(this.labels.get(id)!) * (id === data.root ? FOCUS_LABEL_SIZE : LABEL_SIZE),
+    };
+    const chain = data.highlight?.chain;
+    this.columns = chain ? chainPositions(chain, frame) : isList(data) ? listPositions([...data.nodes.keys()], frame) : layeredPositions(data, data.root!, frame);
+    this.columnScale = 0;
+    return new Map(this.columns.positions);
   }
 
   private draw(data: LoadedGraph, positions: Map<string, Point>) {
@@ -457,7 +483,9 @@ export class Scene {
     const smallest = clamp(6.5 - Math.log2(order) * 0.42, 2, 4.5);
     const largest = clamp(24 - Math.log2(order) * 1.1, 12, 17);
 
-    const labels = canvasLabels(data.nodes);
+    this.labels = canvasLabels(data.nodes, appearance.names);
+    this.columnScale = 0;
+    this.sizes.clear();
     const color = new Map<string, string>();
     this.sigma.setStyles(styles(colors) as Parameters<typeof this.sigma.setStyles>[0]);
     this.graph.updateEachNodeAttributes(
@@ -469,14 +497,15 @@ export class Scene {
         const dimColor = mix(c, colors.surface, 0.82);
         const mark = markOf(n);
         const core = (color: string) => (mark === "disc" ? color : mark === "soft" ? mix(color, colors.surface, 0.55) : colors.surface);
+        this.sizes.set(id, smallest + (largest - smallest) * Math.sqrt(value(n) / max));
         return {
           ...attr,
-          size: smallest + (largest - smallest) * Math.sqrt(value(n) / max),
+          size: this.sizes.get(id)!,
           color: c,
           core: core(c),
           dimColor,
           dimCore: core(dimColor),
-          label: labels.get(id)!,
+          label: this.labels.get(id)!,
         };
       },
       { attributes: ["size", "color", "core", "dimColor", "dimCore", "label"] },
@@ -628,6 +657,37 @@ export class Scene {
   }
 
   /**
+   * Makes marks as small as the rows and labels as short as the columns are at this
+   * zoom. Returns whether that changed anything, which is then drawn first.
+   */
+  private fitIntoColumns(): boolean {
+    if (!this.columns || !this.data) return false;
+    const { sigma, columns, data } = this;
+    const at = (x: number) => sigma.graphToViewport({ x, y: 0 }).x;
+    const scale = (at(1000) - at(0)) / 1000;
+    if (!(scale > 0) || Math.abs(scale / this.columnScale - 1) < 0.01) return false;
+    this.columnScale = scale;
+    const largest = Math.max(1.5, (0.44 * columns.rowHeight * scale) / sigma.scaleSize(1));
+    const cut = new Map<string, string>();
+    for (const { ids, room } of columns.columns) {
+      const measure = (text: string) => this.labelWidth(text) * (ids[0] === data.root ? FOCUS_LABEL_SIZE : LABEL_SIZE);
+      // If some do not fit, all of a column go without what is in front of the name.
+      if (ids.every((id) => measure(this.labels.get(id)!) <= room * scale)) continue;
+      for (const id of ids) cut.set(id, cutName(splitName(data.nodes.get(id)!)[1], room * scale, measure));
+    }
+    this.graph.updateEachNodeAttributes(
+      (id, attr) => ({
+        ...attr,
+        size: id === data.root ? this.sizes.get(id)! : Math.min(this.sizes.get(id)!, largest),
+        label: cut.get(id) ?? this.labels.get(id)!,
+      }),
+      { attributes: ["size", "label"] },
+    );
+    sigma.scheduleRender();
+    return true;
+  }
+
+  /**
    * Labels nodes in order of importance, skipping labels that would touch one
    * already placed. The focused node comes first, so it always has its label.
    */
@@ -639,9 +699,10 @@ export class Scene {
     const next = new Set<string>();
     const place = (id: string) => {
       const attr = graph.getNodeAttributes(id);
+      if (!attr.label) return;
       const radius = sigma.scaleSize(attr.size);
       const isFocus = id === this.focus;
-      if (!this.focus && radius < MIN_LABELED_SIZE) return;
+      if (!this.focus && !this.columns && radius < MIN_LABELED_SIZE) return;
       const { x, y } = sigma.graphToViewport(attr);
       if (!isFocus && (x < -200 || x > width || y < 0 || y > height)) return;
       const fontSize = isFocus ? FOCUS_LABEL_SIZE : LABEL_SIZE;
@@ -683,12 +744,12 @@ export class Scene {
 
   zoomIn() {
     this.cameraGoal = undefined;
-    void this.sigma.getCamera().zoomIn({ duration: 200 });
+    void this.sigma.getCamera().zoomIn({ duration: lessMotion() ? 0 : 200 });
   }
 
   zoomOut() {
     this.cameraGoal = undefined;
-    void this.sigma.getCamera().zoomOut({ duration: 200 });
+    void this.sigma.getCamera().zoomOut({ duration: lessMotion() ? 0 : 200 });
   }
 
   /** Frames everything that is visible. */
@@ -720,12 +781,15 @@ export class Scene {
     const { width, height } = this.sigma.getDimensions();
     const onScreen = points.map((p) => this.sigma.framedGraphToViewport(p, { cameraState: CAMERA_HOME }));
     const box = boundingBox(onScreen);
-    const columns = isFixed(this.data);
-    const { top, right } = columns ? COLUMNS_PADDING : this.data?.kind === "result" ? RESULT_PADDING : { top: FIT_PADDING, right: FIT_PADDING };
+    const { columns } = this;
+    // The width of a unit in columns without any zoom
+    const unit = this.sigma.graphToFramedGraph({ x: 1000, y: 0 }).x - this.sigma.graphToFramedGraph({ x: 0, y: 0 }).x;
+    const home = (x: number) => this.sigma.framedGraphToViewport({ x, y: 0 }, { cameraState: CAMERA_HOME }).x;
+    const { top, right } = columns ? { ...COLUMNS_PADDING, right: COLUMNS_PADDING.right + columns.labelRoom } : this.data?.kind === "result" ? RESULT_PADDING : { top: FIT_PADDING, right: FIT_PADDING };
     let ratio = Math.max(
       (box.x2 - box.x1) / (width - FIT_PADDING - right),
       (box.y2 - box.y1) / (height - FIT_PADDING - top),
-      columns ? clamp(5 / ids.length, 0.25, 2.5) : 0.05,
+      columns ? (home(unit) - home(0)) / 1000 / MAX_COLUMN_SCALE : 0.05,
     );
     let target = this.sigma.viewportToFramedGraph(
       {
@@ -738,7 +802,7 @@ export class Scene {
       target = points[0];
       ratio = clamp(ratio, 0.12, this.data?.kind === "result" ? 1 : 0.5);
     }
-    void this.sigma.getCamera().animate({ ...target, ratio, angle: 0 }, { duration: 450 });
+    void this.sigma.getCamera().animate({ ...target, ratio, angle: 0 }, { duration: lessMotion() ? 0 : 450 });
   }
 }
 

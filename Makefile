@@ -1,23 +1,25 @@
-.PHONY: up down dev build test
+.PHONY: help up down dev build test
 
-up:
+help: ## show this list
+	@grep -E '^[a-z]+:.*## ' $(MAKEFILE_LIST) | sed -E 's/^([a-z]+):.*## /  make \1\t/' | expand -t 14
+
+up: ## start Neo4j in Docker and wait until it is ready
 	docker compose up -d --wait
 
-down:
+down: ## stop Neo4j; its data stays in a Docker volume
 	docker compose down
 
-# Backend on 127.0.0.1:8080, Vite dev server (proxying /api) on localhost:5173. Ctrl-C stops both.
-dev: web/node_modules
+dev: web/node_modules ## run the API on 127.0.0.1:8080 and the UI with live reload on http://localhost:5173
 	go build -o bin/langspider ./cmd/langspider
 	@bin/langspider serve & pid=$$!; \
 	trap 'kill $$pid 2>/dev/null' EXIT; trap 'exit 130' INT TERM; \
 	npm --prefix web run dev
 
-build: web/node_modules
+build: web/node_modules ## build the UI and bin/langspider, which contains it
 	npm --prefix web run build
 	go build -o bin/langspider ./cmd/langspider
 
-test:
+test: ## run the Go tests; those of the graph need Neo4j and are skipped without it
 	go test ./...
 
 web/node_modules: web/package.json web/package-lock.json

@@ -12,8 +12,8 @@ Status values: pending, coding, in review, fixing, done.
 | 4 | Remaining languages (Python, PHP, C, C++, C#), manifests, package graph | done | 52c3f56 | all 8 languages ingest; package graph + Packages view; checked against ast, Roslyn, gcc -MM, go list (agent-run) | |
 | 5 | Call graph extraction/resolution for all languages; calls view | done | 81ddecf | 229k call edges across 17 repos; Go recall 99.3–99.8% vs a go/types oracle (agent-run) | |
 | 6 | Built-in questions + Cypher console | done | 414323f | 13 questions, each under 0.7s on the largest repos (agent-measured); read-only console with query guard | |
-| 7 | Ask: natural language to Cypher (claude CLI default, Anthropic API alternative) | done | (next log line) | `claude -p` default with tools off; API provider tested against a mock server only (no key available) | |
-| 8 | Polish: filters, layouts, README with embedded screenshots | pending | | screenshots from public repos only (redis, hono, leveldb, fmt, cobra), stored in docs/screenshots/ |
+| 7 | Ask: natural language to Cypher (claude CLI default, Anthropic API alternative) | done | 5ca8ed7 | `claude -p` default with tools off; API provider tested against a mock server only (no key available) | |
+| 8 | Polish: filters, layouts, README with embedded screenshots | coding | | screenshots from public repos only (redis, hono, leveldb, fmt, cobra), stored in docs/screenshots/ |
 
 ## Log
 
@@ -63,3 +63,10 @@ Status values: pending, coding, in review, fixing, done.
   - CLI provider: `claude --print --tools "" --strict-mcp-config --setting-sources "" …`, prompt on stdin, empty temp working directory, allow-listed environment, 120s timeout. The CLI picks the model unless `LANGSPIDER_ASK_MODEL` is set (seen: Haiku in the agent's runs, Opus in mine). The CLI itself adds account e-mail, working directory and OS details to requests; the UI privacy note says so.
   - Not verified: the Anthropic API provider against the real API (no `ANTHROPIC_API_KEY` here).
   - Database hardening in docker-compose: CSV/file import off, `LOAD CSV` addresses blocked via `internal.dbms.cypher_ip_blocklist` (internal setting — re-check on Neo4j upgrades), procedure allow-list equal to the guard's. Container recreated, data intact (17 repos).
+- 2026-12-29: step 7 committed (5ca8ed7); step 8 handed to Opus.
+- 2026-12-29: step 8 reviewed (rebuild, tests, gofmt, full read of README.md, scan for private names, 4 of the 11 images viewed at full size; all images were taken from a temporary database holding only public repos, per the agent). No findings to fix.
+  - Polish: shortened package names in lists; Re-analyse action; call focus columns sized to labels; moved functions are found by `path#qualifiedName` so old links keep working; clear message within 3s when Neo4j is down; error boundary; favicon and tab title; reduced motion; `langspider help` with all 11 environment variables; `make help`.
+  - Bundle: main JS chunk 814 kB → 387 kB (111 kB gzip), canvas in a parallel 429 kB chunk; total for the first graph is about the same.
+  - Fresh-copy check (agent-run): `make up`, `make build`, `serve`, CLI ingest of cobra and UI ingest of zustand worked from a clean copy against its own empty Neo4j.
+  - Not done: an Ask screenshot answered through a built-in question (the retake would have exceeded the limit on real model calls).
+  - Open after step 8: no automated frontend tests; Anthropic API provider never run against the real API; call recall measured for Go only; some label overlaps remain in "Most connected" on redis and in chain pictures.

@@ -1,31 +1,39 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { api, type Graph, type Highlight, type GraphNode, type GraphQuery, type Params, type Repo } from "./api";
-import { AddRepoDialog } from "./components/AddRepoDialog";
 import { FileDetails, RepoDetails } from "./components/DetailsPanel";
 import { Dialog } from "./components/Dialog";
 import { Drawer } from "./components/Drawer";
 import { FunctionDetails } from "./components/FunctionDetails";
 import { FilterRail } from "./components/FilterRail";
-import { GraphCanvas } from "./components/GraphCanvas";
 import { Icon, Logo } from "./components/Icon";
 import { Legend } from "./components/Legend";
 import { PackageDetails } from "./components/PackageDetails";
 import { ScopeBar } from "./components/ScopeBar";
+import { Names } from "./components/Swatch";
 import { TopBar } from "./components/TopBar";
 import { TypeDetails } from "./components/TypeDetails";
 import { count, plural } from "./format";
 import { computeGrouping, resultGrouping } from "./graph/grouping";
 import { expandGraph, loadedGraph, resultGraph, type LoadedGraph } from "./graph/model";
-import { nameInId } from "./graph/names";
-import { toApiError, useAsync, useIngest } from "./hooks";
+import { nameInId, PackageNames } from "./graph/names";
+import { isRunning, toApiError, useAsync, useIngest } from "./hooks";
 import { isComplete, startParams } from "./questions";
 import { useTheme } from "./theme";
 import { callFocus, callScope, coloringOf, LIMITS, openRepo, openView, useViewState, type CallScope, type ViewState } from "./viewState";
 
-// The drawer starts closed, and the editor is large.
+// The canvas loads next to the data, the drawer starts closed, and the editor is large.
+const canvas = import("./components/GraphCanvas");
+const GraphCanvas = lazy(() => canvas.then((m) => ({ default: m.GraphCanvas })));
+const AddRepoDialog = lazy(() => import("./components/AddRepoDialog").then((m) => ({ default: m.AddRepoDialog })));
 const QuestionsPanel = lazy(() => import("./components/QuestionsPanel").then((m) => ({ default: m.QuestionsPanel })));
 const CypherPanel = lazy(() => import("./components/CypherPanel").then((m) => ({ default: m.CypherPanel })));
 const AskPanel = lazy(() => import("./components/AskPanel").then((m) => ({ default: m.AskPanel })));
+
+const loadingGraph = (
+  <Message title="Loading graph">
+    <span className="spinner" />
+  </Message>
+);
 
 const viewTitles = { files: "Files", packages: "Packages", calls: "Calls" };
 
@@ -38,7 +46,7 @@ const sideOf = (question: string) => (question === "dependents" ? "in" : questio
 
 export function App() {
   const [theme, toggleTheme] = useTheme();
-  const [view, patch] = useViewState();
+  const [view, patch, correct] = useViewState();
   const [version, setVersion] = useState(0); // of the data on the server
   const reload = useCallback(() => setVersion((v) => v + 1), []);
 
@@ -72,7 +80,13 @@ export function App() {
       : { view: "files", languages, pathPrefix, limit };
   const viewKey = `${repoKey} ${JSON.stringify(query)}`;
   const fetched = useAsync(
-    repo ? async (signal) => loadedGraph(repo.id, viewKey, query.view, await api.graph(repo.id, query, signal), focus) : null,
+    repo
+      ? async (signal) => {
+          const found = await api.graph(repo.id, query, signal);
+          // The function in the focus comes first, and may have a new id.
+          return loadedGraph(repo.id, viewKey, query.view, found, calls && focus ? found.nodes[0]?.id : undefined);
+        }
+      : null,
     [viewKey, version],
   );
   // The fetched graph plus what the user expanded since.
@@ -107,6 +121,9 @@ export function App() {
   );
   const current = answered.data?.id === view.question && answered.data.repo === view.repo ? answered.data : undefined;
   const answer = { ...answered, data: current?.data };
+  useEffect(() => {
+    if (current?.data.moved) correct({ params: { ...view.params, ...current.data.moved } });
+  }, [answered.data]);
 
   // Results on the canvas, in place of the view
   const [queried, setQueried] = useState<LoadedGraph>(); // by the Cypher console or the model
@@ -148,9 +165,10 @@ export function App() {
   const queriedShown = queried !== undefined && queried === plainResult ? queriedBy.by : "";
 
   const coloring = coloringOf(view);
+  const names = useMemo(() => new PackageNames(shown?.graph.nodes.values()), [shown?.graph]);
   const grouping = useMemo(
-    () => shown && (result ? resultGrouping(result, shown.stats) : computeGrouping(coloring, shown.graph, shown.stats, shown.folder)),
-    [shown, coloring, result],
+    () => shown && (result ? resultGrouping(result, shown.stats, names) : computeGrouping(coloring, shown.graph, shown.stats, shown.folder, names)),
+    [shown, coloring, result, names],
   );
   const hasTypeOnly = useMemo(() => [...(graph?.edges.values() ?? [])].some((e) => e.typeOnly), [graph]);
   const [legendGroup, setLegendGroup] = useState("");
@@ -208,10 +226,11 @@ export function App() {
     if (!base.nodes.has(id)) {
       try {
         const around = await api.neighbors(base.repo, id, { limit: NEIGHBOR_LIMIT, confidence });
+        id = around.nodes[0].id; // of a function that moved it is a new one
         // Place it next to where the user came from, or to any neighbour.
         const known = around.nodes.filter((n) => base.nodes.has(n.id));
         const origin = known.find((n) => n.id === selected?.id) ?? known[0];
-        setExpanded(expandGraph(base, origin?.id ?? selected?.id ?? "", around.nodes.slice(0, 1), around.edges));
+        if (!base.nodes.has(id)) setExpanded(expandGraph(base, origin?.id ?? selected?.id ?? "", around.nodes.slice(0, 1), around.edges));
       } catch (err) {
         patch({ node: "" });
         setNotice(toApiError(err).message);
@@ -268,11 +287,16 @@ export function App() {
     } else if (!base.nodes.has(view.node)) patch({ node: "" });
   }, [base, loading, showingResult]);
 
-  // The id of a function has its line, so an old link may lead nowhere.
+  // The id of a function has its line. After a change of the code the server finds
+  // it by its name, but not if that is gone or there are several.
+  useEffect(() => {
+    if (!calls || !focus || !base?.root || base.view !== viewKey || base.root === focus) return;
+    correct({ focus: base.root, node: view.node === focus ? base.root : view.node });
+  }, [base]);
   const missing = calls && focus !== "" && fetched.error?.status === 404;
   useEffect(() => {
     if (!missing) return;
-    patch({ focus: "", node: "" });
+    correct({ focus: "", node: "" });
     setNotice(`${nameInId(focus)} is no longer at that place in the code`);
   }, [missing]);
 
@@ -289,11 +313,16 @@ export function App() {
 
   const [adding, setAdding] = useState(false);
   const [deleting, setDeleting] = useState<Repo>();
-  const ingest = useIngest((id) => {
-    patch(openRepo(id));
+  const ingest = useIngest((id, again) => {
+    // What was open stays open if it is only refreshed.
+    if (!again) patch(openRepo(id));
     reload();
   });
   const openAdd = () => setAdding(true);
+  const reanalyse = (r: Repo) => {
+    void ingest.start(r.url, r);
+    setAdding(true);
+  };
 
   const error = repos.error ?? (missing ? undefined : fetched.error) ?? stats.error;
 
@@ -309,11 +338,7 @@ export function App() {
       </Message>
     );
   } else if (!shown || !graph || !grouping) {
-    main = (
-      <Message title="Loading graph">
-        <span className="spinner" />
-      </Message>
-    );
+    main = loadingGraph;
   } else {
     const filtered = languages.length > 0 || (packages ? !external : pathPrefix !== "" || (calls && view.file + view.package !== ""));
     const noun = packages ? "package" : calls ? "function" : "file";
@@ -322,6 +347,7 @@ export function App() {
         <GraphCanvas
           graph={graph}
           grouping={grouping}
+          names={names}
           sizeBy={result && view.sizeBy === "files" ? "degree" : view.sizeBy}
           typeOnly={view.typeOnly || result !== undefined}
           isolated={view.isolated || result !== undefined}
@@ -374,7 +400,12 @@ export function App() {
     );
   }
 
+  useEffect(() => {
+    document.title = repo ? `${repo.name} · ${viewTitles[view.view]} · LangSpider` : "LangSpider";
+  }, [repo?.name, view.view]);
+
   return (
+    <Names value={names}>
     <div className="app">
       <TopBar
         repos={repos.data ?? []}
@@ -387,6 +418,7 @@ export function App() {
         onRepo={(id) => patch(openRepo(id))}
         onView={(v) => (v !== view.view ? open(openView(view, v)) : result && open({ node: "" }))}
         onAdd={openAdd}
+        onReanalyse={reanalyse}
         onDelete={setDeleting}
         onNode={(id) => (calls && !graph?.nodes.has(id) && !base?.nodes.has(id) ? focusOn(id) : void navigate(id))}
         onTheme={toggleTheme}
@@ -412,7 +444,7 @@ export function App() {
         onChange={patch}
       />
       <main>
-        {main}
+        <Suspense fallback={loadingGraph}>{main}</Suspense>
         <div className="toast" role="status">
           {notice && <span>{notice}</span>}
         </div>
@@ -458,7 +490,14 @@ export function App() {
           onClose={() => patch({ node: "" })}
         />
       ) : shown && !error ? (
-        <RepoDetails kind={view.view} repo={shown.repo} stats={shown.stats} nodes={nodes} onNavigate={navigate} />
+        <RepoDetails
+          kind={view.view}
+          repo={shown.repo}
+          stats={shown.stats}
+          nodes={nodes}
+          onNavigate={navigate}
+          onReanalyse={isRunning(ingest.job) ? undefined : () => reanalyse(shown.repo)}
+        />
       ) : (
         <aside className="details" />
       )}
@@ -522,16 +561,18 @@ export function App() {
         }}
       />
       {adding && (
-        <AddRepoDialog
-          job={ingest.job}
-          onStart={ingest.start}
-          onReset={ingest.clear}
-          onClose={() => {
-            setAdding(false);
-            const phase = ingest.job?.event?.phase;
-            if (ingest.job?.error || phase === "done" || phase === "error") ingest.clear();
-          }}
-        />
+        <Suspense>
+          <AddRepoDialog
+            job={ingest.job}
+            onStart={ingest.start}
+            onReset={ingest.clear}
+            onClose={() => {
+              setAdding(false);
+              const phase = ingest.job?.event?.phase;
+              if (ingest.job?.error || phase === "done" || phase === "error") ingest.clear();
+            }}
+          />
+        </Suspense>
       )}
       {deleting && (
         <DeleteDialog
@@ -544,6 +585,7 @@ export function App() {
         />
       )}
     </div>
+    </Names>
   );
 }
 

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import type { Confidence, Stats } from "../api";
-import { count, ecosystemName, languageName } from "../format";
+import { count, ecosystemName, languageName, plural } from "../format";
 import { confidences } from "../graph/confidence";
 import { languageSlots } from "../graph/grouping";
 import { callScope, coloringOf, colorings, LIMITS, type ColorBy, type SizeBy, type ViewName, type ViewState } from "../viewState";
@@ -97,7 +97,7 @@ export function FilterRail({ stats, view, total, result, legend, onChange }: Pro
           <Section title={packages ? "Show" : calls ? "Least certain calls shown" : "Links"}>
             {calls ? (
               <Segmented
-                options={levels.map((c) => [c, confidences[c].label, `${confidences[c].title} ${count(stats.callEdges[c])} in this repository.`])}
+                options={levels.map((c) => [c, confidences[c].label[0].toUpperCase() + confidences[c].label.slice(1), `${confidences[c].title} ${count(stats.callEdges[c])} in this repository.`])}
                 value={view.confidence}
                 onChange={(confidence) => onChange({ confidence })}
               />
@@ -184,7 +184,7 @@ function Languages({ stats, view, onChange }: { stats: Stats } & Pick<Props, "vi
   const packages = view.view === "packages";
   const languages = packages
     ? stats.packages.languages.map((l) => ({ name: l.name, count: l.internal, title: `${ecosystemName(l.name)}: ${count(l.internal)} internal packages` }))
-    : stats.languages.map((l) => ({ name: l.name, count: l.files, title: undefined }));
+    : stats.languages.map((l) => ({ name: l.name, count: l.files, title: `${languageName(l.name)}: ${plural(l.files, "file")}` }));
   const all = languages.map((l) => l.name);
   const active = view.languages.length ? view.languages : all;
   function toggle(name: string, on: boolean) {
@@ -221,6 +221,7 @@ function LimitSlider({ limit, total, noun, onChange }: { limit: number; total: n
     const timer = setTimeout(() => onChange(steps[index]), 350);
     return () => clearTimeout(timer);
   }, [index]);
+  if (steps.length === 1) return <p className="hint">{total === 1 ? "The only one" : `All ${count(total)}`}</p>;
   const shown = steps[index] >= total ? "all" : count(steps[index]);
   return (
     <label className="slider">
@@ -229,7 +230,6 @@ function LimitSlider({ limit, total, noun, onChange }: { limit: number; total: n
         min={0}
         max={steps.length - 1}
         value={index}
-        disabled={steps.length === 1}
         aria-label={`Maximum number of ${noun}`}
         aria-valuetext={shown}
         onChange={(e) => setIndex(Number(e.target.value))}

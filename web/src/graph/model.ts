@@ -48,7 +48,10 @@ export function loadedGraph(repo: string, view: string, kind: LoadedGraph["kind"
 }
 
 /** Its nodes are in columns, so there is nothing to arrange. */
-export const isFixed = (g: LoadedGraph | undefined) => g !== undefined && (g.highlight?.chain !== undefined || (g.root !== undefined && g.nodes.has(g.root)));
+export const isFixed = (g: LoadedGraph | undefined) => g !== undefined && (g.highlight?.chain !== undefined || isList(g) || (g.root !== undefined && g.nodes.has(g.root)));
+
+/** A result without any links between its nodes. */
+export const isList = (g: LoadedGraph) => g.kind === "result" && g.edges.size === 0 && g.nodes.size > 0 && !(g.root && g.nodes.has(g.root));
 
 /** The answer to a question or the nodes and relationships that a query found. */
 export function resultGraph(repo: string, view: string, g: Graph, highlight?: Highlight, side?: "in" | "out"): LoadedGraph {

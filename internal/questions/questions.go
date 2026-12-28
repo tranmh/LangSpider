@@ -5,6 +5,7 @@ package questions
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -19,6 +20,7 @@ type DB interface {
 	Subgraph(ctx context.Context, repo string, ids []string, minConfidence string) (*graph.Graph, error)
 	ExternalPackages(ctx context.Context, repo string, builtin bool) ([]graph.PackageUsage, error)
 	ReadEntryHints(ctx context.Context, repo string) (*graph.EntryHints, error)
+	CurrentID(ctx context.Context, repo, id string) (string, error)
 	RunReadOnly(ctx context.Context, repo, query string, params map[string]any, limits graph.QueryLimits) (*graph.QueryResult, error)
 }
 
@@ -70,7 +72,10 @@ type Result struct {
 	// Cypher answers the question as well, or shows where the answer comes from. It
 	// needs only $repo.
 	Cypher string `json:"cypher"`
-	MS     int64  `json:"ms"`
+	// Moved has the new ids of functions that are elsewhere in their file by now
+	// than the parameters say, by parameter; see graph.Client.CurrentID.
+	Moved map[string]string `json:"moved,omitempty"`
+	MS    int64             `json:"ms"`
 }
 
 // Highlight says how to draw the graph of a result.
@@ -145,7 +150,17 @@ func Run(ctx context.Context, db DB, id, repo string, params map[string]any) (*R
 		return nil, err
 	}
 	start := time.Now()
-	r, err := catalogue[i].run(ctx, &query{db: db, repo: repo, params: values, kind: kinds[values["on"].(string)]})
+	q := &query{db: db, repo: repo, params: values, kind: kinds[values["on"].(string)]}
+	r, err := catalogue[i].run(ctx, q)
+	if errors.Is(err, graph.ErrNodeNotFound) && q.calls() {
+		var moved map[string]string
+		if moved, err = q.follow(ctx, catalogue[i].Params); err != nil {
+			return nil, err
+		}
+		if r, err = catalogue[i].run(ctx, q); err == nil {
+			r.Moved = moved
+		}
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -164,6 +179,27 @@ func Run(ctx context.Context, db DB, id, repo string, params map[string]any) (*R
 	}
 	r.MS = time.Since(start).Milliseconds()
 	return r, nil
+}
+
+// follow replaces the ids of functions that moved in the parameters, and returns
+// the new ones.
+func (q *query) follow(ctx context.Context, params []Param) (map[string]string, error) {
+	moved := map[string]string{}
+	for _, p := range params {
+		id, _ := q.params[p.Name].(string)
+		if p.Type != "node" {
+			continue
+		}
+		current, err := q.db.CurrentID(ctx, q.repo, id)
+		if err != nil {
+			return nil, err
+		}
+		if current != id {
+			q.params[p.Name] = current
+			moved[p.Name] = current
+		}
+	}
+	return moved, nil
 }
 
 // parse checks the parameters and fills in the defaults. The result has "on"

@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from "react";
-import type { IngestEvent, IngestSummary } from "../api";
+import type { IngestEvent, IngestSummary, Repo } from "../api";
 import { count, languageName, plural } from "../format";
 import { languageSlots } from "../graph/grouping";
 import { isRunning, type IngestJob } from "../hooks";
@@ -9,7 +9,7 @@ import { Swatch } from "./Swatch";
 
 type Props = {
   job: IngestJob | undefined;
-  onStart: (source: string) => void;
+  onStart: (source: string, repo?: Repo) => void;
   onReset: () => void;
   onClose: () => void;
 };
@@ -22,11 +22,11 @@ export function AddRepoDialog({ job, onStart, onReset, onClose }: Props) {
 
   function submit(e: FormEvent) {
     e.preventDefault();
-    if (source.trim()) onStart(source.trim());
+    if (source.trim()) onStart(source.trim(), job?.repo);
   }
 
   return (
-    <Dialog title="Add repository" onClose={onClose}>
+    <Dialog title={job?.repo ? `Re-analyse ${job.repo.name}` : "Add repository"} onClose={onClose}>
       <form onSubmit={submit}>
         <label className="field">
           <span>Git URL or local path</span>
@@ -35,7 +35,7 @@ export function AddRepoDialog({ job, onStart, onReset, onClose }: Props) {
             value={source}
             onChange={(e) => setSource(e.target.value)}
             placeholder="https://github.com/owner/repo or /home/me/project"
-            disabled={running || !!summary}
+            disabled={running || !!summary || job?.repo !== undefined}
             autoFocus
             spellCheck={false}
           />
@@ -51,9 +51,11 @@ export function AddRepoDialog({ job, onStart, onReset, onClose }: Props) {
         <footer>
           {summary ? (
             <>
-              <button type="button" className="button" onClick={() => (setSource(""), onReset())}>
-                Add another
-              </button>
+              {!job.repo && (
+                <button type="button" className="button" onClick={() => (setSource(""), onReset())}>
+                  Add another
+                </button>
+              )}
               <button type="button" className="button button-primary" onClick={onClose} autoFocus>
                 View graph
               </button>
@@ -118,12 +120,16 @@ function Summary({ summary }: { summary: IngestSummary }) {
           <dd>{count(files)}</dd>
         </div>
         <div>
-          <dt>dependencies</dt>
+          <dt title="Pairs of files of which one imports the other">file links</dt>
           <dd>{count(summary.importEdges)}</dd>
         </div>
         <div>
-          <dt>external packages</dt>
-          <dd>{count(summary.externalPackages)}</dd>
+          <dt>functions</dt>
+          <dd>{count(summary.functions)}</dd>
+        </div>
+        <div>
+          <dt title="Pairs of a caller and a callee">call links</dt>
+          <dd>{count(summary.callEdges.exact + summary.callEdges.import + summary.callEdges.name)}</dd>
         </div>
         <div>
           <dt>seconds</dt>

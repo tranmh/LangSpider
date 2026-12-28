@@ -166,6 +166,7 @@ export type Answer = {
   graph: Graph | null;
   highlight: Highlight;
   cypher: string;
+  moved?: Record<string, string>; // new ids of functions in the parameters, by parameter
   ms: number;
 };
 

@@ -3,6 +3,7 @@ import forceAtlas2, { type ForceAtlas2Settings } from "graphology-layout-forceat
 import noverlap from "graphology-layout-noverlap";
 import FA2Worker from "graphology-layout-forceatlas2/worker";
 import type { GraphNode } from "../api";
+import { lessMotion } from "../theme";
 import { edgeWeights, seededRandom, type LoadedGraph } from "./model";
 
 export type Point = { x: number; y: number };
@@ -36,16 +37,82 @@ export function initialPositions(g: LoadedGraph): Map<string, Point> {
   return positions;
 }
 
-const LEVEL_WIDTH = 250;
-const COLUMN_WIDTH = 210; // leaves room for labels
-const ROW_HEIGHT = 26;
+/** The room for columns of nodes with labels to their right, in pixels, and how wide the labels are. */
+export type Frame = { width: number; height: number; labelWidth: (id: string) => number };
+
+/** Positions in columns. In a frame that is large enough a unit is a pixel. */
+export type Columns = {
+  positions: Map<string, Point>;
+  /** The nodes from top to bottom, and how much room their labels have up to the next column. */
+  columns: { ids: string[]; room: number }[];
+  rowHeight: number;
+  /** Of the last column. */
+  labelRoom: number;
+};
+
+/** One above the other, with blanks; gap is what lies to its left in addition. The labels of some must not be cut. */
+type Column = { ids: (string | undefined)[]; gap: number; shift?: number; whole?: boolean };
+
+const MARK = 30; // a mark, and what is around it
+const [MIN_LABEL, MAX_LABEL] = [64, 200];
+const LEVEL_GAP = 34; // for the edges between two levels
+
+/**
+ * Places the columns that build makes for a number of rows. It chooses the number
+ * with which most fits into the frame, first the rows and then the labels: those
+ * that are too long for their column are cut, which is up to the caller.
+ */
+function placeColumns(build: (rows: number) => Column[], most: number, { width, height, labelWidth }: Frame, [least, tallest]: [number, number]): Columns {
+  const wanted = (c: Column) => Math.min(MAX_LABEL, Math.max(0, ...c.ids.map((id) => (id === undefined ? 0 : labelWidth(id)))));
+  const total = (columns: Column[], labels: number[]) => columns.reduce((sum, c, i) => sum + MARK + labels[i] + (i > 0 ? c.gap : 0), 0);
+  let best: { columns: Column[]; labels: number[]; scale: number; value: number } | undefined;
+  for (let rows = 1; rows <= most; rows += Math.max(1, Math.floor(rows / 12))) {
+    const columns = build(rows);
+    const labels = columns.map(wanted);
+    const smallest = total(columns, labels.map((l, i) => (columns[i].whole ? l : Math.min(l, MIN_LABEL))));
+    const scale = Math.min(1, width / smallest, height / (Math.max(...columns.map((c) => c.ids.length)) * least));
+    const value = scale + 0.3 * Math.min(1, width / scale / total(columns, labels));
+    if (!best || value >= best.value) best = { columns, labels, scale, value };
+  }
+  const { columns, scale } = best!;
+  let { labels } = best!;
+  const rows = Math.max(...columns.map((c) => c.ids.length));
+  const rowHeight = Math.min(tallest, Math.max(least, height / scale / rows));
+
+  // What is missing the longest labels have to give; what is left goes between the levels.
+  let limit = MAX_LABEL;
+  while (limit > MIN_LABEL && total(columns, labels) > width / scale) {
+    limit--;
+    labels = labels.map((l, i) => (columns[i].whole ? l : Math.min(l, limit)));
+  }
+  const gaps = columns.slice(1).filter((c) => c.gap > 0).length;
+  const spare = gaps > 0 ? Math.min(120, Math.max(0, width / scale - total(columns, labels)) / gaps) : 0;
+
+  const positions = new Map<string, Point>();
+  let x = 0;
+  columns.forEach(({ ids, gap, shift = 0 }, i) => {
+    if (i > 0) x += MARK + labels[i - 1] + (gap > 0 ? gap + spare : 0);
+    ids.forEach((id, row) => {
+      if (id !== undefined) positions.set(id, { x, y: -(row + shift - (ids.length - 1) / 2) * rowHeight });
+    });
+  });
+  return {
+    positions,
+    columns: columns.map((c, i) => ({
+      ids: c.ids.filter((id) => id !== undefined),
+      room: labels[i] + (columns[i + 1]?.gap ?? 0) / 2,
+    })),
+    rowHeight,
+    labelRoom: labels.at(-1)!,
+  };
+}
 
 /**
  * Callers of a function to its left and callees to its right, a column for each
  * step away from it, so that calls read from left to right. Long columns are
  * broken into several.
  */
-export function layeredPositions(g: LoadedGraph, root: string): Map<string, Point> {
+export function layeredPositions(g: LoadedGraph, root: string, frame: Frame): Columns {
   const [callees, callers] = [new Map<string, string[]>(), new Map<string, string[]>()];
   for (const { source, target } of g.edges.values()) {
     callees.set(source, [...(callees.get(source) ?? []), target]);
@@ -85,50 +152,38 @@ export function layeredPositions(g: LoadedGraph, root: string): Map<string, Poin
     ids.forEach((id, i) => order.set(id, i - (ids.length - 1) / 2));
   }
 
-  // As many rows as make the picture about as wide as it is high.
-  const width = (rows: number) =>
-    [...columns.values()].reduce((sum, ids) => sum + LEVEL_WIDTH + (Math.ceil(ids.length / rows) - 1) * COLUMN_WIDTH, 0);
-  let rows = 16;
-  while (width(rows) > 1.35 * rows * ROW_HEIGHT && rows < g.nodes.size) rows += 2;
-
-  const highest = Math.max(...[...columns.values()].map((ids) => Math.min(ids.length, rows)));
-  const rowHeight = Math.min(2.5 * ROW_HEIGHT, Math.max(ROW_HEIGHT, width(rows) / 1.35 / highest));
-
-  const positions = new Map<string, Point>();
-  const place = (levels: number[]) => {
-    let x = 0;
-    for (const l of levels) {
+  const levels = [...columns.keys()].sort((a, b) => a - b);
+  const build = (rows: number) =>
+    levels.flatMap((l): Column[] => {
       const ids = columns.get(l)!;
       const parts = Math.ceil(ids.length / rows);
-      const height = Math.ceil(ids.length / parts);
-      x += Math.sign(l) * LEVEL_WIDTH;
-      ids.forEach((id, i) => {
-        const part = i % parts; // neighbours in order stay close
-        const row = Math.floor(i / parts) - (height - 1) / 2 + part / parts;
-        positions.set(id, { x: x + Math.sign(l) * part * COLUMN_WIDTH, y: -row * rowHeight });
-      });
-      x += Math.sign(l) * (parts - 1) * COLUMN_WIDTH;
-    }
-  };
-  const levels = [...columns.keys()];
-  positions.set(root, { x: 0, y: 0 });
-  place(levels.filter((l) => l > 0).sort((a, b) => a - b));
-  place(levels.filter((l) => l < 0).sort((a, b) => b - a));
-  const rest = [...g.nodes.values()].filter((n) => !positions.has(n.id));
-  shelfPositions(rest, positions);
-  return positions;
+      // Neighbours in order stay close: they are next to each other or half a row apart.
+      return Array.from({ length: parts }, (_, part) => ({
+        ids: ids.filter((_, i) => i % parts === part),
+        gap: part === 0 ? LEVEL_GAP : 0,
+        shift: part / parts,
+        whole: l === 0,
+      }));
+    });
+  const placed = placeColumns(build, Math.max(...[...columns.values()].map((ids) => ids.length)), frame, [20, 44]);
+  shelfPositions([...g.nodes.values()].filter((n) => !placed.positions.has(n.id)), placed.positions);
+  return placed;
 }
 
-/** One node after the other, down one column and up the next, so that no edge crosses a label. */
-export function chainPositions(chain: string[]): Map<string, Point> {
-  const step = 2 * ROW_HEIGHT;
-  const rows = Math.max(6, Math.ceil(Math.sqrt((chain.length * COLUMN_WIDTH * 1.3) / (step * 1.6))));
-  return new Map(
-    chain.map((id, i) => {
-      const [column, row] = [Math.floor(i / rows), i % rows];
-      return [id, { x: column * COLUMN_WIDTH * 1.3, y: -step * (column % 2 ? rows - 1 - row : row) }];
-    }),
-  );
+/** One node after the other, down one column and up the next, so that edges cross few labels. */
+export function chainPositions(chain: string[], frame: Frame): Columns {
+  const build = (rows: number) =>
+    Array.from({ length: Math.ceil(chain.length / rows) }, (_, i): Column => {
+      const ids: Column["ids"] = Array.from({ length: rows }, (_, row) => chain[i * rows + row]);
+      return { ids: i % 2 ? ids.reverse() : ids, gap: LEVEL_GAP };
+    });
+  return placeColumns(build, chain.length, frame, [34, 56]);
+}
+
+/** Nodes that nothing links, in columns that are read from top to bottom. */
+export function listPositions(ids: string[], frame: Frame): Columns {
+  const build = (rows: number) => Array.from({ length: Math.ceil(ids.length / rows) }, (_, i): Column => ({ ids: Array.from({ length: rows }, (_, row) => ids[i * rows + row]), gap: LEVEL_GAP }));
+  return placeColumns(build, ids.length, frame, [26, 48]);
 }
 
 export function boundingBox(points: Iterable<Point>) {
@@ -235,7 +290,7 @@ export class ForceLayout {
     };
     graph.on("eachNodeAttributesUpdated", () => {
       iterations++;
-      this.frame ||= requestAnimationFrame(() => publish(false));
+      if (!lessMotion()) this.frame ||= requestAnimationFrame(() => publish(false));
       if (iterations % 10 === 0) {
         const current = new Float64Array(graph.order * 2);
         let i = 0;

@@ -2,7 +2,7 @@ import type { DirectoryStats, GraphNode, Highlight, Stats } from "../api";
 import { ecosystemName, ecosystemOf, languageName } from "../format";
 import type { ColorBy } from "../viewState";
 import type { LoadedGraph } from "./model";
-import { fileName, fullName, nameInId, PackageNames, segments } from "./names";
+import { fileName, fullName, nameInId, segments, type PackageNames } from "./names";
 
 export type Group = {
   key: string;
@@ -52,12 +52,12 @@ const SCALE_START = SLOTS; // the slots of a scale follow those of the categorie
 const SCALE_STEPS = 6;
 
 /** The groups that an answer comes with, or else the kinds of its nodes, or their directories. */
-export function resultGrouping(graph: LoadedGraph, stats: Stats): Grouping {
+export function resultGrouping(graph: LoadedGraph, stats: Stats, names: PackageNames): Grouping {
   const { highlight } = graph;
   if (highlight?.groups?.length) return grouping(byHighlight(highlight), graph);
   const kinds = new Set([...graph.nodes.values()].map((n) => n.kind));
   if (kinds.size > 1) return grouping(byKind, graph);
-  return grouping(kinds.has("package") ? byNamespace(graph) : byFolder(stats, ""), graph);
+  return grouping(kinds.has("package") ? byNamespace(graph, names) : byFolder(stats, ""), graph);
 }
 
 function byHighlight({ groups, groupOf, ordered }: Highlight): Scheme {
@@ -84,13 +84,13 @@ const byKind: Scheme = {
   groupOf: (n) => n.kind,
 };
 
-export function computeGrouping(colorBy: ColorBy, graph: LoadedGraph, stats: Stats, folder: string): Grouping {
+export function computeGrouping(colorBy: ColorBy, graph: LoadedGraph, stats: Stats, folder: string, names: PackageNames): Grouping {
   const packages = graph.kind === "packages";
   const schemes: Record<ColorBy, () => Scheme> = {
     language: () => byLanguage(stats, packages),
-    community: () => byCommunity(graph),
-    directory: () => (packages ? byNamespace(graph) : byFolder(stats, folder)),
-    package: () => byPackage(graph),
+    community: () => byCommunity(graph, names),
+    directory: () => (packages ? byNamespace(graph, names) : byFolder(stats, folder)),
+    package: () => byPackage(graph, names),
     file: () => byLargest(graph, (n) => n.path, (n) => fileName(n.path)),
     type: () => byLargest(graph, (n) => n.type ?? "", (n) => nameInId(n.type!)),
   };
@@ -134,8 +134,7 @@ function byFolder(stats: Stats, folder: string): Scheme {
 }
 
 /** Like directories, but by the parts of package names and counting packages. */
-function byNamespace(graph: LoadedGraph): Scheme {
-  const names = new PackageNames(graph.nodes.values());
+function byNamespace(graph: LoadedGraph, names: PackageNames): Scheme {
   const directories = new Map<string, DirectoryStats>();
   const labels = new Map<string, string>();
   const top = { path: "", files: 0, importedBy: 0 };
@@ -155,9 +154,15 @@ function byNamespace(graph: LoadedGraph): Scheme {
     }
   }
   const scheme = byDirectory([...directories.values()], top, pathOf, (path) => labels.get(path)!);
+  const members = new Map<string, GraphNode[]>();
+  for (const n of graph.nodes.values()) {
+    if (!n.external) members.set(scheme.groupOf(n), [...(members.get(scheme.groupOf(n)) ?? []), n]);
+  }
+  // A group of one is called like its package.
+  const labelOf = ({ key, label }: Scheme["groups"][number]) => (members.get(key)?.length === 1 ? names.short(members.get(key)![0]) : label);
   return {
     groups: [
-      ...scheme.groups,
+      ...scheme.groups.map((g) => ({ ...g, label: labelOf(g) })),
       { key: "external", label: "External packages", slot: null, mark: "ring" },
       { key: "builtin", label: "Standard library", slot: null, mark: "diamond" },
     ],
@@ -255,17 +260,14 @@ function byLargest(graph: LoadedGraph, keyOf: (n: GraphNode) => string, labelOf:
   };
 }
 
-function byPackage(graph: LoadedGraph): Scheme {
+function byPackage(graph: LoadedGraph, names: PackageNames): Scheme {
   const packageOf = (n: GraphNode): GraphNode => ({ ...n, kind: "package", label: n.package ?? "", language: ecosystemOf(n.language), path: "" });
   const keyOf = (n: GraphNode) => n.package && `${ecosystemOf(n.language)}:${n.package}`;
-  const packages = new Map([...graph.nodes.values()].map((n) => [keyOf(n), packageOf(n)]));
-  const names = new PackageNames(packages.values());
   return byLargest(graph, (n) => keyOf(n) || "", (n) => names.label(packageOf(n)));
 }
 
 /** The largest Louvain communities, named after their most connected file. */
-function byCommunity(graph: LoadedGraph): Scheme {
-  const names = new PackageNames(graph.nodes.values());
+function byCommunity(graph: LoadedGraph, names: PackageNames): Scheme {
   const nameOf = (n: GraphNode) => (n.kind === "package" ? names.label(n) : n.kind === "function" ? fullName(n) : fileName(n.path));
   const hubs = new Map<number, GraphNode>();
   for (const n of graph.nodes.values()) {

@@ -222,10 +222,10 @@ function EdgeList({ title, empty, edges, total, other, onNavigate }: EdgeListPro
 
 const degree = (n: GraphNode) => n.inDegree + n.outDegree;
 
-type RepoProps = { kind: ViewName; repo: Repo; stats: Stats; nodes: GraphNode[]; onNavigate: (id: string) => void };
+type RepoProps = { kind: ViewName; repo: Repo; stats: Stats; nodes: GraphNode[]; onNavigate: (id: string) => void; onReanalyse: (() => void) | undefined };
 
 /** Shown while nothing is selected. */
-export function RepoDetails({ kind, repo, stats, nodes, onNavigate }: RepoProps) {
+export function RepoDetails({ kind, repo, stats, nodes, onNavigate, onReanalyse }: RepoProps) {
   const packages = kind === "packages";
   const top = (value: (n: GraphNode) => number) =>
     nodes
@@ -236,10 +236,23 @@ export function RepoDetails({ kind, repo, stats, nodes, onNavigate }: RepoProps)
     <aside className="details" aria-label="Repository">
       <header className="details-head">
         <h2>{repo.name}</h2>
-        <p className="mono details-path">{repo.url}</p>
+        <p className="mono details-path">
+          {repo.url.startsWith("https://") ? (
+            <a className="link" href={repo.url} target="_blank" rel="noreferrer">
+              {repo.url.slice("https://".length)}
+            </a>
+          ) : (
+            repo.url
+          )}
+        </p>
         <p className="muted">
           {repo.commit && <span className="mono">{repo.commit.slice(0, 7)}</span>}
           {repo.ingestedAt && ` analysed ${new Date(repo.ingestedAt).toLocaleString("en-GB", { dateStyle: "medium", timeStyle: "short" })}`}
+        </p>
+        <p>
+          <button className="link" disabled={!onReanalyse} title="Read the code again and replace the graph" onClick={onReanalyse}>
+            Re-analyse
+          </button>
         </p>
       </header>
       {kind === "calls" ? (
@@ -260,7 +273,7 @@ export function RepoDetails({ kind, repo, stats, nodes, onNavigate }: RepoProps)
               <dd>{count(stats.packages.builtin)}</dd>
             </div>
             <div>
-              <dt>links</dt>
+              <dt title="Pairs of packages of which one depends on the other">links</dt>
               <dd>{count(stats.packages.dependencies)}</dd>
             </div>
           </dl>
@@ -286,7 +299,7 @@ export function RepoDetails({ kind, repo, stats, nodes, onNavigate }: RepoProps)
               <dd>{count(stats.files)}</dd>
             </div>
             <div>
-              <dt>dependencies</dt>
+              <dt title="Pairs of files of which one imports the other">links</dt>
               <dd>{count(stats.importEdges)}</dd>
             </div>
             <div>
@@ -295,7 +308,10 @@ export function RepoDetails({ kind, repo, stats, nodes, onNavigate }: RepoProps)
             </div>
           </dl>
           {stats.languages.length > 0 && (
-            <Bars title="Lines by language" rows={stats.languages.map((l) => [l.name, languageName(l.name), l.loc, plural(l.loc, "line")])} />
+            <Bars
+              title="Lines by language"
+              rows={[...stats.languages].sort((a, b) => b.loc - a.loc).map((l) => [l.name, languageName(l.name), l.loc, plural(l.loc, "line")])}
+            />
           )}
           <Ranking title="Most imported" nodes={top((n) => n.inDegree)} value={(n) => n.inDegree} onNavigate={onNavigate} />
           <Ranking title="Most imports" nodes={top((n) => n.outDegree)} value={(n) => n.outDegree} onNavigate={onNavigate} />

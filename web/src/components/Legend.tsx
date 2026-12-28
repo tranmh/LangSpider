@@ -1,7 +1,8 @@
+import type { ReactNode } from "react";
 import type { Confidence } from "../api";
 import { count } from "../format";
 import { confidences } from "../graph/confidence";
-import type { Grouping } from "../graph/grouping";
+import type { Grouping, Mark } from "../graph/grouping";
 import type { LoadedGraph } from "../graph/model";
 import { Swatch } from "./Swatch";
 
@@ -37,45 +38,40 @@ export function Legend({ kind, grouping, typeOnly, confidence, onHover }: Props)
         ))}
       </ul>
       {kind === "result" ? null : kind === "packages" ? (
-        <>
-          <p>
-            <Swatch slot={null} /> internal
-            <Swatch slot={null} mark="ring" /> external
-            <Swatch slot={null} mark="diamond" /> standard
-          </p>
-          <p>
-            <span className="key-line" /> dependency
-            <span className="key-line key-thick" /> many imports
-          </p>
-        </>
+        <p>
+          <Key mark="disc">internal</Key>
+          <Key mark="ring">external</Key>
+          <Key mark="diamond">standard</Key>
+          <Key line="">dependency</Key>
+          <Key line="key-thick">many imports</Key>
+        </p>
       ) : kind === "calls" ? (
-        <>
-          <p>
-            <Swatch slot={null} /> function
-            <Swatch slot={null} mark="soft" /> method
-          </p>
-          <p>
-            <Swatch slot={null} mark="diamond" /> constructor
-            <Swatch slot={null} mark="square" /> top-level code
-          </p>
-          <p>
-            {levels.slice(0, levels.indexOf(confidence) + 1).map((c) => (
-              <span key={c} className="key" title={confidences[c].title}>
-                <span className={`key-line key-${c}`} /> {confidences[c].label}
-              </span>
-            ))}
-          </p>
-        </>
+        <p>
+          <Key mark="disc">function</Key>
+          <Key mark="soft">method</Key>
+          <Key mark="diamond">constructor</Key>
+          <Key mark="square">top-level code</Key>
+          {levels.slice(0, levels.indexOf(confidence) + 1).map((c) => (
+            <Key key={c} line={`key-${c}`} title={confidences[c].title}>
+              {confidences[c].label}
+            </Key>
+          ))}
+        </p>
       ) : (
         <p>
-          <span className="key-line" /> import
-          {typeOnly && (
-            <>
-              <span className="key-line key-dashed" /> type only
-            </>
-          )}
+          <Key line="">import</Key>
+          {typeOnly && <Key line="key-dashed">type only</Key>}
         </p>
       )}
     </div>
+  );
+}
+
+/** Explains a mark or a line. */
+function Key({ mark, line, title, children }: { mark?: Mark; line?: string; title?: string; children: ReactNode }) {
+  return (
+    <span className="key" title={title}>
+      {mark ? <Swatch slot={null} mark={mark} /> : <span className={`key-line ${line}`} />} {children}
+    </span>
   );
 }

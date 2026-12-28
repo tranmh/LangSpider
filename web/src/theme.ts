@@ -13,6 +13,9 @@ export function useTheme() {
   return [theme, () => setTheme(theme === "dark" ? "light" : "dark")] as const;
 }
 
+/** Whether the reader prefers less motion: then graphs appear when their layout is done, and the camera jumps. */
+export const lessMotion = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
+
 export type GraphColors = {
   surface: string;
   ink: string;

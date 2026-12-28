@@ -224,8 +224,13 @@ const (
 	maxDetailCalls     = 200
 )
 
-// NodeDetails returns the details of a node.
+// NodeDetails returns the details of a node. Like with Neighbors, it can have
+// another id than the one asked for.
 func (c *Client) NodeDetails(ctx context.Context, repo, id string) (*Details, error) {
+	id, err := c.CurrentID(ctx, repo, id)
+	if err != nil {
+		return nil, err
+	}
 	kind, key, ok := parseNodeID(id)
 	if !ok {
 		return nil, ErrNodeNotFound

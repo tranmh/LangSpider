@@ -235,6 +235,15 @@ func TestAnswers(t *testing.T) {
 	if _, err := Run(t.Context(), db, "shortest-path", repo, params{"from": "file:nope.c", "to": "file:main.c"}); !errors.Is(err, graph.ErrNodeNotFound) {
 		t.Errorf("missing node of a path: %v", err)
 	}
+	// A function that moved since the question was saved
+	old := strings.Replace(id("save"), "@1:1", "@7:2", 1)
+	r, err := Run(t.Context(), db, "shortest-path", repo, params{"on": "calls", "from": id("main"), "to": old})
+	if err != nil || len(r.Rows) != 2 || !reflect.DeepEqual(r.Moved, map[string]string{"to": id("save")}) {
+		t.Errorf("moved function: %+v, %v", r, err)
+	}
+	if _, err := Run(t.Context(), db, "dependents", repo, params{"on": "calls", "node": "function:io.c#gone@1:1"}); !errors.Is(err, graph.ErrNodeNotFound) {
+		t.Errorf("missing function: %v", err)
+	}
 	if _, err := Run(t.Context(), db, "fan", repo+"x", nil); !errors.Is(err, graph.ErrNotFound) {
 		t.Errorf("missing repo: %v", err)
 	}

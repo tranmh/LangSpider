@@ -454,7 +454,9 @@ function chartOf(title: string, columns: string[], rows: Cell[][]): Chart | unde
   const all = (i: number, type: "number" | "name") => rows.every((r) => (type === "number") === (typeof r[i] === "number") && r[i] !== null);
   const step = columns.findIndex((c, i) => /^(depth|distance|level|steps?)$/i.test(c) && all(i, "number"));
   const label = step >= 0 ? step : columns.findIndex((_, i) => all(i, "name"));
-  const value = columns.findIndex((_, i) => i !== label && all(i, "number") && rows.every((r) => (r[i] as number) >= 0));
+  // Where something is, is not how much there is of it.
+  const place = (c: string) => /(^|_)(start|end)?_?line(_?no|_?number)?$/i.test(c);
+  const value = columns.findIndex((c, i) => i !== label && !place(c) && all(i, "number") && rows.every((r) => (r[i] as number) >= 0));
   if (label < 0 || value < 0 || rows.length < 2) return undefined;
   const bars = rows.slice(0, step >= 0 ? undefined : MAX_BARS).map((r) => ({ label: plain(r[label]), value: r[value] as number }));
   if (new Set(bars.map((b) => b.label)).size < bars.length) return undefined; // several rows per name

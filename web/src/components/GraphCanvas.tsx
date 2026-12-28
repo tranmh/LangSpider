@@ -5,13 +5,14 @@ import { isFixed, type LoadedGraph } from "../graph/model";
 import { Scene, type Hover } from "../graph/scene";
 import { readGraphColors, type Theme } from "../theme";
 import type { SizeBy } from "../viewState";
-import { fullName } from "../graph/names";
+import { fullName, type PackageNames } from "../graph/names";
 import { Icon } from "./Icon";
 import { languageLabel } from "./Swatch";
 
 type Props = {
   graph: LoadedGraph;
   grouping: Grouping;
+  names: PackageNames;
   sizeBy: SizeBy;
   typeOnly: boolean;
   isolated: boolean;
@@ -27,7 +28,7 @@ type Props = {
 };
 
 export function GraphCanvas(props: Props) {
-  const { graph, grouping, sizeBy, typeOnly, isolated, selected, legendGroup, flight, theme } = props;
+  const { graph, grouping, names, sizeBy, typeOnly, isolated, selected, legendGroup, flight, theme } = props;
   const container = useRef<HTMLDivElement>(null);
   const [scene, setScene] = useState<Scene>();
   const [hover, setHover] = useState<Hover>();
@@ -46,7 +47,7 @@ export function GraphCanvas(props: Props) {
     return () => s.kill();
   }, []);
 
-  const appearance = useMemo(() => ({ grouping, sizeBy, colors: readGraphColors() }), [grouping, sizeBy, theme]);
+  const appearance = useMemo(() => ({ grouping, names, sizeBy, colors: readGraphColors() }), [grouping, names, sizeBy, theme]);
   useEffect(() => scene?.setFilters({ typeOnly, isolated }), [scene, typeOnly, isolated]);
   useEffect(() => scene?.show(graph, appearance), [scene, graph, appearance]);
   useEffect(() => scene?.setSelected(selected), [scene, selected]);

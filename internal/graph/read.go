@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"maps"
 	pathpkg "path"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -38,7 +39,8 @@ type Total struct {
 type Node struct {
 	// ID is "<kind>:<key>": "file:<path>", "package:<language>:<name>",
 	// "function:<id>" or "type:<id>", with the ids described at schema. It is
-	// stable across ingests, for functions as long as they do not move.
+	// stable across ingests, for functions as long as they do not move; see
+	// CurrentID for those that did.
 	ID       string `json:"id"`
 	Label    string `json:"label"`
 	Kind     string `json:"kind"`     // file, package, function or type
@@ -102,6 +104,11 @@ type FileFilter struct {
 
 // ListRepos returns all repos ordered by name.
 func (c *Client) ListRepos(ctx context.Context) ([]Repo, error) {
+	// This is the first request of the UI, which should not wait for the retries
+	// of the driver to hear that there is no database.
+	if err := c.Ping(ctx); err != nil {
+		return nil, err
+	}
 	records, err := c.read(ctx, `
 		MATCH (r:Repo)
 		RETURN r.id AS id, r.name AS name, r.url AS url, r.commit AS commit,
@@ -247,13 +254,20 @@ type Neighborhood struct {
 }
 
 // Neighbors returns the start node, the nodes at most Depth edges away from it
-// and all edges among them. If the limit is exceeded, nearer nodes are kept over
+// and all edges among them. A function that moved within its file is found by
+// CurrentID, so the start node, which comes first, can have another id than the
+// one asked for. If the limit is exceeded, nearer nodes are kept over
 // farther ones and then those with the highest degree. Total.Nodes counts all
 // nodes in the neighborhood; Total.Edges those of the returned part.
 func (c *Client) Neighbors(ctx context.Context, repo string, h Neighborhood) (*Graph, error) {
 	kind, start, ok := parseNodeID(h.Node)
 	if !ok {
 		return nil, ErrNodeNotFound
+	}
+	if current, err := c.CurrentID(ctx, repo, h.Node); err != nil {
+		return nil, err
+	} else if current != h.Node {
+		_, start, _ = parseNodeID(current)
 	}
 	// Each way is followed on its own.
 	var ways []string
@@ -455,6 +469,44 @@ func parseNodeID(id string) (kind nodeKind, key string, ok bool) {
 		return typeKind, key, strings.Contains(key, "#")
 	}
 	return nodeKind{}, "", false
+}
+
+var position = regexp.MustCompile(`@\d+:\d+$`)
+
+// CurrentID returns the id of a node as it is now. The ids of functions contain
+// their position, so an id from before a change of the code may be gone; it then
+// stands for the function of the same name in the same file, if there is exactly
+// one. The other ids do not change. It is ErrNodeNotFound if there is no such
+// function; whether other nodes exist is not checked.
+func (c *Client) CurrentID(ctx context.Context, repo, id string) (string, error) {
+	kind, key, ok := parseNodeID(id)
+	if !ok {
+		return "", ErrNodeNotFound
+	}
+	if kind.label != functionKind.label {
+		return id, nil
+	}
+	name := position.ReplaceAllString(key, "")
+	records, err := c.read(ctx, `
+		MATCH (n:Function {repo: $repo}) WHERE n.id STARTS WITH $prefix
+		RETURN n.id AS id`, map[string]any{"repo": repo, "prefix": name + "@"})
+	if err != nil {
+		return "", fmt.Errorf("find function: %w", err)
+	}
+	found := []string{}
+	for _, rec := range records {
+		other := get[string](rec, "id")
+		if other == key {
+			return id, nil
+		}
+		if position.ReplaceAllString(other, "") == name {
+			found = append(found, other)
+		}
+	}
+	if len(found) != 1 {
+		return "", ErrNodeNotFound
+	}
+	return kindFunction + ":" + found[0], nil
 }
 
 // ValidNodeID reports whether id has the form of a node id.

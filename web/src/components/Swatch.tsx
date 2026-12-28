@@ -1,7 +1,8 @@
+import { createContext, useContext } from "react";
 import type { GraphNode } from "../api";
 import { ecosystemName, languageName } from "../format";
 import { markOf, type Mark } from "../graph/grouping";
-import { splitName } from "../graph/names";
+import { PackageNames, splitName } from "../graph/names";
 
 /** The mark of a node on the canvas. */
 export function Swatch({ slot, mark = "disc" }: { slot: number | null; mark?: Mark }) {
@@ -14,11 +15,15 @@ export const NodeMark = ({ node }: { node: GraphNode }) => <Swatch slot={null} m
 
 export const languageLabel = (n: GraphNode) => (n.kind === "package" ? ecosystemName(n.language) : languageName(n.language));
 
+/** The names of the packages of the open repo, which lists shorten like the canvas does. */
+export const Names = createContext(new PackageNames());
+
 /** A path or package name with its last part emphasised; the rest is cut first. */
 export function Name({ node }: { node: Parameters<typeof splitName>[0] }) {
-  const [parent, name] = splitName(node);
+  const names = useContext(Names);
+  const [parent, name] = splitName(node.kind === "package" ? { ...node, label: names.short(node) } : node);
   return (
-    <span className="path" title={parent + name}>
+    <span className="path" title={splitName(node).join("")}>
       {parent && (
         <span className="path-dir">
           <bdi>{parent}</bdi>

@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -22,24 +23,32 @@ import (
 	"langspider/internal/ingest"
 )
 
-const usage = `usage:
-  langspider serve              run the HTTP API and web UI
-  langspider ingest <url|path>  analyse a git repo and store its graphs
+const usage = `LangSpider stores the dependency graphs of git repos in Neo4j and shows them in the browser.
 
-environment:
-  NEO4J_URI, NEO4J_USER, NEO4J_PASSWORD
+Usage:
+  langspider serve              run the web UI and its API, by default on http://127.0.0.1:8080
+  langspider ingest <url|path>  analyse a git repo, or do so again, and store its graphs
+  langspider help               show this text
+
+A repo is an https, ssh or git URL, like https://github.com/spf13/cobra, or a local directory.
+
+Environment, with the defaults in parentheses:
+  NEO4J_URI                 address of the database (bolt://localhost:7687)
+  NEO4J_USER                its user (neo4j)
+  NEO4J_PASSWORD            and password (langspider-dev, as in docker-compose.yml)
   LANGSPIDER_ADDR           address to listen on (127.0.0.1:8080)
-  LANGSPIDER_ALLOWED_HOSTS  host names under which browsers may reach the server,
-                            separated by commas; needed if it listens elsewhere
+  LANGSPIDER_ALLOWED_HOSTS  more host names under which browsers may reach the server,
+                            separated by commas (none; localhost always works)
+  LANGSPIDER_DATA           directory for clones of remote repos (langspider in the
+                            cache directory of the user, on Linux ~/.cache/langspider)
   LANGSPIDER_QUERY_TIMEOUT  longest time for a query of the Cypher console (10s)
-  LANGSPIDER_ASK_PROVIDER   who answers questions in plain language by default:
-                            claude-cli (default), which runs the installed claude
-                            command, or anthropic-api
-  LANGSPIDER_ASK_MODEL      model for both; by default the one of the claude
-                            command, or claude-sonnet-5-6 with the API
+  LANGSPIDER_ASK_PROVIDER   who answers questions in plain language, unless the UI says
+                            otherwise: claude-cli, which runs the installed claude command,
+                            or anthropic-api (claude-cli)
+  LANGSPIDER_ASK_MODEL      model for both (what the claude command is set to, or
+                            claude-sonnet-5-6 with the API)
   LANGSPIDER_ASK_TIMEOUT    longest time for an answer of the model (120s)
-  ANTHROPIC_API_KEY         key for anthropic-api
-  LANGSPIDER_DATA           directory for clones of remote repos
+  ANTHROPIC_API_KEY         key for anthropic-api (none)
 `
 
 type config struct {
@@ -91,10 +100,14 @@ func main() {
 	switch {
 	case len(args) == 1 && args[0] == "serve":
 		run = serve
+	case len(args) == 0 || slices.Contains([]string{"help", "-h", "-help", "--help"}, args[0]) ||
+		len(args) == 2 && (args[1] == "-h" || args[1] == "--help"):
+		fmt.Print(usage)
+		return
 	case len(args) == 2 && args[0] == "ingest":
 		run = func(cfg config) error { return runIngest(cfg, args[1]) }
 	default:
-		fmt.Fprint(os.Stderr, usage)
+		fmt.Fprintf(os.Stderr, "langspider: cannot make sense of %q\n\n%s", strings.Join(args, " "), usage)
 		os.Exit(2)
 	}
 	cfg, err := loadConfig()
@@ -131,15 +144,18 @@ func serve(cfg config) error {
 		return fmt.Errorf("LANGSPIDER_ASK_PROVIDER: %w", err)
 	}
 	srv := &http.Server{
-		Addr:              cfg.addr,
 		Handler:           api.NewHandler(db, ingests, api.Options{Addr: cfg.addr, AllowedHosts: cfg.allowedHosts, QueryLimits: limits, Asker: asker}),
 		ReadHeaderTimeout: 10 * time.Second,
 		// Ends event streams on shutdown, which would otherwise wait for them.
 		BaseContext: func(net.Listener) context.Context { return ctx },
 	}
+	listener, err := net.Listen("tcp", cfg.addr)
+	if err != nil {
+		return fmt.Errorf("%w; set LANGSPIDER_ADDR to use another address", err)
+	}
 	errc := make(chan error, 1)
-	go func() { errc <- srv.ListenAndServe() }()
-	log.Printf("listening on %s", cfg.addr)
+	go func() { errc <- srv.Serve(listener) }()
+	log.Printf("listening on http://%s", cfg.addr)
 
 	select {
 	case err := <-errc:

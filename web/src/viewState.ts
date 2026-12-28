@@ -188,7 +188,12 @@ export function useViewState() {
     return () => window.removeEventListener("popstate", onPop);
   }, []);
   const patch = (changes: Partial<ViewState>) => setState((s) => ({ ...s, ...changes }));
-  return [state, patch] as const;
+  /** Like patch, but what was wrong is not kept for the back button. */
+  const correct = (changes: Partial<ViewState>) => {
+    last.current = { ...last.current, ...changes };
+    patch(changes);
+  };
+  return [state, patch, correct] as const;
 }
 
 /** Changes that apply when another repo is opened: filters rarely carry over. */

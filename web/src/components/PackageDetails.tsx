@@ -228,7 +228,7 @@ export function DeclaredDependencies({ stats, onNavigate }: { stats: Stats; onNa
         <li key={`${d.id} ${d.manifest} ${d.scope} ${d.version}`}>
           <button onClick={() => onNavigate(d.id)} title={`${d.name} ${d.version}\n${d.scope} dependency in ${d.manifest}`}>
             <span className="row">
-              <Name node={{ kind: "package", label: d.name, path: "", language: d.language }} />
+              <Name node={{ kind: "package", label: d.name, path: "", language: d.language, external: true }} />
               {isUnused(d) && <span className="badge">not imported</span>}
               <code className="row-end muted">{d.version}</code>
             </span>

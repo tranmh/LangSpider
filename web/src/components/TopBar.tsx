@@ -19,6 +19,7 @@ type Props = {
   onView: (view: ViewName) => void;
   onRepo: (id: string) => void;
   onAdd: () => void;
+  onReanalyse: (repo: Repo) => void;
   onDelete: (repo: Repo) => void;
   onNode: (id: string) => void;
   onTheme: () => void;
@@ -74,7 +75,7 @@ export function TopBar(props: Props) {
   );
 }
 
-function RepoPicker({ repos, repo, onRepo, onDelete }: Props) {
+function RepoPicker({ repos, repo, job, onRepo, onReanalyse, onDelete }: Props) {
   const [open, setOpen] = useState(false);
   return (
     <div className="repo-picker">
@@ -101,6 +102,18 @@ function RepoPicker({ repos, repo, onRepo, onDelete }: Props) {
                   <span className="mono muted menu-url" title={r.commit && `Commit ${r.commit}`}>
                     {r.url}
                   </span>
+                </button>
+                <button
+                  className="icon-button"
+                  aria-label={`Re-analyse ${r.name}`}
+                  title={isRunning(job) ? "Another analysis is running" : "Re-analyse: read the code again"}
+                  disabled={isRunning(job)}
+                  onClick={() => {
+                    setOpen(false);
+                    onReanalyse(r);
+                  }}
+                >
+                  <Icon name="refresh" />
                 </button>
                 <button
                   className="icon-button"

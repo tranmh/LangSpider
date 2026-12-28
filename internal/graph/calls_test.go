@@ -9,6 +9,33 @@ import (
 	"testing"
 )
 
+func TestCurrentID(t *testing.T) {
+	c := testClient(t)
+	repo := throwawayRepo(t, c)
+	s := Snapshot{Repo: Repo{ID: repo}, Files: []File{{Path: "a.cc", Language: "cpp"}}}
+	for _, id := range []string{"a.cc#one@5:1", "a.cc#two@6:1", "a.cc#two@9:1", "a.cc#operator@x@7:1"} {
+		s.Functions = append(s.Functions, Function{Symbol: Symbol{ID: id, Name: id, QualifiedName: id, Kind: "function", File: "a.cc", Language: "cpp"}})
+	}
+	if err := c.ReplaceRepo(t.Context(), s, nil); err != nil {
+		t.Fatal(err)
+	}
+	for id, want := range map[string]string{
+		"function:a.cc#one@5:1":        "function:a.cc#one@5:1",
+		"function:a.cc#one@1:1":        "function:a.cc#one@5:1",
+		"function:a.cc#two@9:1":        "function:a.cc#two@9:1",
+		"function:a.cc#two@8:1":        "", // either of two
+		"function:a.cc#operator@1:1":   "", // operator@x is another name
+		"function:a.cc#operator@x@1:1": "function:a.cc#operator@x@7:1",
+		"function:b.cc#one@5:1":        "",
+		"type:a.cc#T":                  "type:a.cc#T", // has no position
+	} {
+		got, err := c.CurrentID(t.Context(), repo, id)
+		if got != want || (want == "") != errors.Is(err, ErrNodeNotFound) {
+			t.Errorf("%s: got %q, %v, want %q", id, got, err, want)
+		}
+	}
+}
+
 func TestCalls(t *testing.T) {
 	c := testClient(t)
 	ctx := t.Context()
@@ -156,6 +183,22 @@ func TestCalls(t *testing.T) {
 	}
 	if d, err = c.NodeDetails(ctx, id, "package:javascript:lib"); err != nil || *d.Calls != (CallCounts{2, 2, 3, 5, 5}) {
 		t.Errorf("package: %+v, %v", d, err)
+	}
+
+	// Ids from before the code moved. There is no other T.stop in a.ts, though one elsewhere.
+	for _, old := range []string{"a.ts#T.stop@99:1", "a.ts#T.stop@6:4"} {
+		g, err := c.Neighbors(ctx, id, Neighborhood{"function:" + old, 1, Out, 9, "import"})
+		if err != nil || names(g.Nodes) != "T.stop B.stop" || g.Nodes[0].ID != "function:"+stop {
+			t.Errorf("neighbors of %s: %+v, %v", old, g, err)
+		}
+		if d, err := c.NodeDetails(ctx, id, "function:"+old); err != nil || d.Node.ID != "function:"+stop || len(d.Callees) != 1 {
+			t.Errorf("details of %s: %+v, %v", old, d, err)
+		}
+	}
+	for _, old := range []string{"a.ts#stop@6:3", "a.ts#T.st@6:3", "b.ts#T.stop@6:3"} {
+		if _, err := c.Neighbors(ctx, id, Neighborhood{"function:" + old, 1, Both, 9, ""}); !errors.Is(err, ErrNodeNotFound) {
+			t.Errorf("neighbors of %s: %v", old, err)
+		}
 	}
 
 	stats, err := c.RepoStats(ctx, id)

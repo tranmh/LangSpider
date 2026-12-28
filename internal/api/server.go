@@ -109,6 +109,9 @@ func handleUI(ui fs.FS) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		name := strings.TrimPrefix(r.URL.Path, "/")
 		if info, err := fs.Stat(ui, name); err == nil && !info.IsDir() {
+			if strings.HasPrefix(name, "assets/") { // their names have a hash of the content
+				w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+			}
 			files.ServeHTTP(w, r)
 			return
 		}
