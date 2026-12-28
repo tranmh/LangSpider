@@ -6,8 +6,8 @@ Status values: pending, coding, in review, fixing, done.
 
 | # | Step | Status | Commit | Notes |
 |---|------|--------|--------|-------|
-| 1 | Scaffolding: Go module, docker-compose (Neo4j), Makefile, schema, health endpoint, Vite shell | done | (see log) | neo4j-go-driver v6, Neo4j 5.26 community + APOC, React 19 / Vite 8 |
-| 2 | Repo walk + tree-sitter extraction for Go and TS/JS; files graph end to end | pending | | |
+| 1 | Scaffolding: Go module, docker-compose (Neo4j), Makefile, schema, health endpoint, Vite shell | done | 78e54ba | neo4j-go-driver v6, Neo4j 5.26 community + APOC, React 19 / Vite 8 |
+| 2 | Repo walk + tree-sitter extraction for Go and TS/JS; files graph end to end | done | (next log line) | go-tree-sitter 0.25; edges match the TypeScript compiler on 3 repos and an independent Go resolver on 3 repos | |
 | 3 | UI shell with Sigma canvas on the files view | pending | | |
 | 4 | Remaining languages (Python, PHP, C, C++, C#), manifests, package graph | pending | | |
 | 5 | Call graph extraction/resolution for all languages; calls view | pending | | |
@@ -19,3 +19,8 @@ Status values: pending, coding, in review, fixing, done.
 
 - 2026-12-28: plan approved; step 1 handed to Opus.
 - 2026-12-28: step 1 reviewed. Findings fixed: server now listens on 127.0.0.1:8080 by default (was all interfaces); Type nodes keyed by `(repo, id)` instead of `(repo, qualifiedName)` to avoid collisions across files/languages. Accepted as is: `/api/health` always returns 200 with state in the body; no automated schema test yet.
+- 2026-12-28: step 1 committed (78e54ba); step 2 handed to Opus.
+- 2026-12-28: step 2 reviewed, no findings to fix. Ingested 9 repos (local ~/work repos read-only, plus cobra, zustand, hono by URL); largest is openpairing2 with 4660 files / 16414 edges in 1.5s. Re-ingest gives identical counts.
+  - Decisions: `build/` dirs are skipped only outside git work trees (tracked `build/` often holds scripts); cross-origin POST/DELETE are rejected (no login); a Go import links to every non-test file of the imported package, so Go file graphs are dense by design (the package view in step 4 is the readable one).
+  - Known gaps: TS grammar reports syntax errors on some newer syntax (imports survive; may cost definitions/calls in step 5); `declare module "../x"`, package.json `imports` (`#x`), bundler-only aliases, Go build tags and `replace` directives are not resolved; git submodules are skipped; the one-ingest-per-repo lock is per process.
+  - Carry forward: add a Host-header check (DNS rebinding) before the Cypher console and `claude -p` land (steps 6/7).

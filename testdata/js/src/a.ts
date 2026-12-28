@@ -1,0 +1,10 @@
+export { b, c as d } from "./b";
+export * from "./b";
+export * as ns from "./types";
+export type { OnlyType } from "./types";
+export const local = 1;
+const lazy = import(/* webpackChunkName: "x" */ "./components/lazy");
+const { named, other: o } = await import("./b");
+import(`./legacy`);
+import(`./${local}`);
+export default lazy;

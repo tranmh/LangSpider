@@ -5,17 +5,19 @@ package main
 import (
 	"cmp"
 	"context"
-	"errors"
 	"fmt"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"syscall"
 	"time"
 
 	"langspider/internal/api"
 	"langspider/internal/graph"
+	"langspider/internal/ingest"
 )
 
 const usage = `usage:
@@ -26,28 +28,42 @@ const usage = `usage:
 type config struct {
 	neo4jURI, neo4jUser, neo4jPassword string
 	addr                               string
+	dataDir                            string // holds clones of remote repos
 }
 
-func loadConfig() config {
+func loadConfig() (config, error) {
+	dataDir := os.Getenv("LANGSPIDER_DATA")
+	if dataDir == "" {
+		cache, err := os.UserCacheDir()
+		if err != nil {
+			return config{}, fmt.Errorf("%w; set LANGSPIDER_DATA", err)
+		}
+		dataDir = filepath.Join(cache, "langspider")
+	}
 	return config{
 		neo4jURI:      cmp.Or(os.Getenv("NEO4J_URI"), "bolt://localhost:7687"),
 		neo4jUser:     cmp.Or(os.Getenv("NEO4J_USER"), "neo4j"),
 		neo4jPassword: cmp.Or(os.Getenv("NEO4J_PASSWORD"), "langspider-dev"),
 		addr:          cmp.Or(os.Getenv("LANGSPIDER_ADDR"), "127.0.0.1:8080"),
-	}
+		dataDir:       dataDir,
+	}, nil
 }
 
 func main() {
 	args := os.Args[1:]
-	var err error
+	var run func(config) error
 	switch {
 	case len(args) == 1 && args[0] == "serve":
-		err = serve(loadConfig())
+		run = serve
 	case len(args) == 2 && args[0] == "ingest":
-		err = errors.New("ingest: not implemented")
+		run = func(cfg config) error { return runIngest(cfg, args[1]) }
 	default:
 		fmt.Fprint(os.Stderr, usage)
 		os.Exit(2)
+	}
+	cfg, err := loadConfig()
+	if err == nil {
+		err = run(cfg)
 	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "langspider:", err)
@@ -67,10 +83,16 @@ func serve(cfg config) error {
 
 	go ensureSchema(ctx, db)
 
+	ingests := ingest.NewManager(ctx, db, cfg.dataDir)
+	defer ingests.Wait() // before db is closed
+	defer stop()
+
 	srv := &http.Server{
 		Addr:              cfg.addr,
-		Handler:           api.NewHandler(db),
+		Handler:           api.NewHandler(db, ingests),
 		ReadHeaderTimeout: 10 * time.Second,
+		// Ends event streams on shutdown, which would otherwise wait for them.
+		BaseContext: func(net.Listener) context.Context { return ctx },
 	}
 	errc := make(chan error, 1)
 	go func() { errc <- srv.ListenAndServe() }()

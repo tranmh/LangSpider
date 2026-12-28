@@ -9,7 +9,10 @@ import (
 	"testing/fstest"
 )
 
-type fakeDB struct{ err error }
+type fakeDB struct {
+	GraphReader
+	err error
+}
 
 func (f fakeDB) Ping(context.Context) error { return f.err }
 
@@ -19,7 +22,7 @@ func TestHandler(t *testing.T) {
 		"assets/app.js": {Data: []byte("js")},
 	}
 	unbuilt := fstest.MapFS{".gitkeep": {}}
-	down := fakeDB{errors.New("refused")}
+	down := fakeDB{err: errors.New("refused")}
 
 	tests := []struct {
 		name string
@@ -41,7 +44,7 @@ func TestHandler(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			rec := httptest.NewRecorder()
-			newHandler(tt.db, tt.ui).ServeHTTP(rec, httptest.NewRequest("GET", tt.path, nil))
+			newHandler(tt.db, nil, tt.ui).ServeHTTP(rec, httptest.NewRequest("GET", tt.path, nil))
 			if got := strings.TrimSpace(rec.Body.String()); rec.Code != tt.code || got != tt.body {
 				t.Errorf("got %d %q, want %d %q", rec.Code, got, tt.code, tt.body)
 			}

@@ -1,0 +1,12 @@
+{
+  // Comments and trailing commas are allowed here.
+  "extends": "./tsconfig.base",
+  "compilerOptions": {
+    "paths": {
+      "@/*": ["./src/*"], /* wildcard */
+      "@/special/*": ["./src/special-*"],
+      "config": ["./src/config.ts"],
+      "react": ["./node_modules/@types/react"],
+    },
+  },
+}

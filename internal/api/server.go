@@ -23,23 +23,36 @@ type Pinger interface {
 	Ping(ctx context.Context) error
 }
 
+// DB is what the API needs from the database.
+type DB interface {
+	Pinger
+	GraphReader
+}
+
 // NewHandler returns the handler for the API and the UI.
-func NewHandler(db Pinger) http.Handler {
+func NewHandler(db DB, ing Ingester) http.Handler {
 	ui, err := fs.Sub(dist, "dist")
 	if err != nil {
 		panic(err) // the path is a compile-time constant
 	}
-	return newHandler(db, ui)
+	return newHandler(db, ing, ui)
 }
 
-func newHandler(db Pinger, ui fs.FS) http.Handler {
+func newHandler(db DB, ing Ingester, ui fs.FS) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/health", handleHealth(db))
+	mux.HandleFunc("GET /api/repos", handleListRepos(db))
+	mux.HandleFunc("POST /api/repos", handleAddRepo(ing))
+	mux.HandleFunc("DELETE /api/repos/{id}", handleDeleteRepo(ing))
+	mux.HandleFunc("GET /api/repos/{id}/events", handleEvents(ing))
+	mux.HandleFunc("GET /api/repos/{id}/graph", handleGraph(db))
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, http.StatusNotFound, map[string]string{"error": "not found"})
+		writeError(w, http.StatusNotFound, "not found")
 	})
 	mux.HandleFunc("/", handleUI(ui))
-	return mux
+	// There is no login, so keep other websites from starting ingests of local
+	// paths through the user's browser.
+	return http.NewCrossOriginProtection().Handler(mux)
 }
 
 type neo4jHealth struct {
