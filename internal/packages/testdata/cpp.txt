@@ -1,0 +1,25 @@
+external boost >=1.80
+external cmake 3.27
+builtin cstdio
+ext/api: ext/api/api.h
+ext/sys: ext/sys/sysdep.hpp
+external fmt 
+include/app: include/app/plain.h include/app/widget.hh
+include/app/detail: include/app/detail/impl.ipp
+external spdlog 1.12.0
+src: src/app.cc src/app.test.cpp
+external tool 
+builtin vector
+builtin x86intrin.h
+include/app -> boost 1/1
+include/app -> include/app/detail 1/1
+include/app/detail -> include/app 1/1
+src -> ext/api 1/1
+src -> ext/sys 1/1
+src -> fmt 1/1
+src -> include/app 3/2
+declares cmake 3.27 dev in conanfile.txt
+declares spdlog 1.12.0 runtime in conanfile.txt
+declares boost >=1.80 runtime in vcpkg.json
+declares fmt  runtime in vcpkg.json
+declares tool  dev in vcpkg.json

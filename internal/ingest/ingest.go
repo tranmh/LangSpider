@@ -10,6 +10,8 @@ import (
 	"langspider/internal/extract"
 	"langspider/internal/graph"
 	"langspider/internal/lang"
+	"langspider/internal/manifest"
+	"langspider/internal/packages"
 	"langspider/internal/repo"
 	"langspider/internal/resolve"
 )
@@ -50,14 +52,22 @@ type Summary struct {
 	ImportEdges int            `json:"importEdges"`
 
 	// Imports counts import statements; it is the sum of the four below.
+	// Internal ones include usings of a namespace that the repo declares.
 	Imports         int `json:"imports"`
 	InternalImports int `json:"internalImports"`
 	AssetImports    int `json:"assetImports"` // of repo files that are not source code
 	ExternalImports int `json:"externalImports"`
 	Unresolved      int `json:"unresolved"`
 
-	ExternalPackages int   `json:"externalPackages"` // distinct
-	ParseErrors      int   `json:"parseErrors"`      // files
+	// References counts the types that C# and PHP files use by name, apart from
+	// the imports, and that were found.
+	References int `json:"references"`
+
+	Packages         int   `json:"packages"`         // of the repo itself
+	ExternalPackages int   `json:"externalPackages"` // imported or declared, without builtin ones
+	PackageEdges     int   `json:"packageEdges"`
+	Manifests        int   `json:"manifests"`
+	ParseErrors      int   `json:"parseErrors"` // source files and manifests
 	DurationMS       int64 `json:"durationMs"`
 
 	// The first few problems, located by path.
@@ -99,22 +109,14 @@ func Run(ctx context.Context, store Store, dataDir string, src repo.Source, repo
 	}
 
 	report(Event{Phase: PhaseResolve})
-	imports := resolve.Imports(resolve.Repo{Paths: paths, Files: files, Read: checkout.ReadFile})
+	manifests := manifest.Parse(paths, checkout.ReadFile)
+	imports := resolve.Imports(resolve.Repo{Paths: paths, Files: files, Manifests: manifests, Read: checkout.ReadFile})
 	edges := resolve.FileEdges(imports)
+	pkgs := packages.Build(paths, files, imports, manifests, checkout.ReadFile)
 
-	snapshot := graph.Snapshot{
-		Repo: graph.Repo{ID: src.ID, Name: src.Name, URL: src.Location, Commit: checkout.Commit},
-	}
-	for _, f := range files {
-		snapshot.Files = append(snapshot.Files, graph.File{Path: f.Path, Language: f.Language, LOC: f.LOC})
-	}
-	for _, e := range edges {
-		snapshot.Imports = append(snapshot.Imports, graph.FileImport{
-			Source: e.Source, Target: e.Target, Raw: e.Raw, Line: e.Line,
-			Kind: string(e.Kind), Count: e.Count, TypeOnly: e.TypeOnly,
-		})
-	}
-	report(Event{Phase: PhaseWrite, Total: len(snapshot.Files) + len(snapshot.Imports)})
+	snapshot := newSnapshot(files, edges, pkgs)
+	snapshot.Repo = graph.Repo{ID: src.ID, Name: src.Name, URL: src.Location, Commit: checkout.Commit}
+	report(Event{Phase: PhaseWrite, Total: snapshot.Rows()})
 	if err := store.ReplaceRepo(ctx, snapshot, func(done, total int) {
 		report(Event{Phase: PhaseWrite, Done: done, Total: total})
 	}); err != nil {
@@ -123,30 +125,81 @@ func Run(ctx context.Context, store Store, dataDir string, src repo.Source, repo
 
 	summary := summarize(files, imports)
 	summary.ImportEdges = len(edges)
+	summary.Manifests = len(manifests)
+	summary.PackageEdges = len(pkgs.Dependencies)
+	for _, p := range pkgs.Packages {
+		if !p.External {
+			summary.Packages++
+		} else if !p.Builtin {
+			summary.ExternalPackages++
+		}
+	}
+	for _, m := range manifests {
+		if m.Err != "" {
+			summary.addParseError(m.Path, m.Err)
+		}
+	}
 	summary.DurationMS = time.Since(start).Milliseconds()
 	return summary, nil
 }
 
+func newSnapshot(files []lang.FileFacts, edges []resolve.FileEdge, pkgs packages.Graph) graph.Snapshot {
+	key := func(k packages.Key) graph.PackageKey { return graph.PackageKey(k) }
+	var s graph.Snapshot
+	for _, f := range files {
+		s.Files = append(s.Files, graph.File{Path: f.Path, Language: f.Language, LOC: f.LOC, Package: key(pkgs.OfFile[f.Path])})
+	}
+	for _, e := range edges {
+		s.Imports = append(s.Imports, graph.FileImport{
+			Source: e.Source, Target: e.Target, Raw: e.Raw, Line: e.Line,
+			Kind: string(e.Kind), Count: e.Count, TypeOnly: e.TypeOnly, Ambiguous: e.Ambiguous,
+		})
+	}
+	for _, p := range pkgs.Packages {
+		s.Packages = append(s.Packages, graph.Package{
+			PackageKey: key(p.Key), External: p.External, Builtin: p.Builtin, Version: p.Version, Files: p.Files, LOC: p.LOC,
+		})
+	}
+	for _, u := range pkgs.Uses {
+		s.Uses = append(s.Uses, graph.PackageUse{Path: u.Path, Package: key(u.Package), Count: u.Count})
+	}
+	for _, d := range pkgs.Dependencies {
+		s.Dependencies = append(s.Dependencies, graph.PackageDependency{From: key(d.From), To: key(d.To), Weight: d.Weight, Files: d.Files})
+	}
+	for _, d := range pkgs.Declarations {
+		s.Declarations = append(s.Declarations, graph.PackageDeclaration{
+			Package: key(d.Package), Version: d.Version, Scope: d.Scope, Manifest: d.Manifest,
+		})
+	}
+	return s
+}
+
+func (s *Summary) addParseError(path, err string) {
+	s.ParseErrors++
+	if len(s.ParseErrorSamples) < maxSamples {
+		s.ParseErrorSamples = append(s.ParseErrorSamples, path+": "+err)
+	}
+}
+
 func summarize(files []lang.FileFacts, imports []resolve.ResolvedImport) *Summary {
-	s := &Summary{Files: map[string]int{}, Imports: len(imports)}
+	s := &Summary{Files: map[string]int{}}
 	for _, f := range files {
 		s.Files[f.Language]++
 		if f.Err != "" {
-			s.ParseErrors++
-			if len(s.ParseErrorSamples) < maxSamples {
-				s.ParseErrorSamples = append(s.ParseErrorSamples, f.Path+": "+f.Err)
-			}
+			s.addParseError(f.Path, f.Err)
 		}
 	}
-	type pkg struct{ language, name string }
-	packages := map[pkg]bool{}
 	for _, r := range imports {
+		if r.Import.Kind == lang.ImportReference {
+			s.References++
+			continue
+		}
+		s.Imports++
 		switch t := r.Target; {
-		case len(t.Files) > 0:
+		case len(t.Files) > 0 || t.Namespace != "":
 			s.InternalImports++
 		case t.External != "":
 			s.ExternalImports++
-			packages[pkg{r.Language, t.External}] = true
 		case t.Asset != "":
 			s.AssetImports++
 		default:
@@ -157,6 +210,5 @@ func summarize(files []lang.FileFacts, imports []resolve.ResolvedImport) *Summar
 			}
 		}
 	}
-	s.ExternalPackages = len(packages)
 	return s
 }

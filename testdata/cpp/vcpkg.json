@@ -1,0 +1,1 @@
+{"name": "app", "dependencies": ["fmt", {"name": "boost", "version>=": "1.80"}, {"name": "tool", "host": true}]}

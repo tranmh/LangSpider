@@ -1,0 +1,1 @@
+[{"directory": "/build/x/out", "file": "/build/x/cpp/src/app.cc", "command": "c++ -I/build/x/cpp/ext/api -isystem ../cpp/ext/sys -I/usr/include -c app.cc"}]

@@ -22,14 +22,16 @@ type Language interface {
 	// return the same pointer on every call for the same grammar.
 	Grammar(ext string) *sitter.Language
 	// Query is the tree-sitter query run over every file. It must compile
-	// against every grammar of the language.
+	// against every grammar of the language. If it is empty, Visit is called
+	// once, with the root node and an empty capture name. (A query for the root
+	// would miss files with syntax errors, as their root can be an ERROR node.)
 	Query() string
 	// Visit handles one capture of a query match and adds to facts. Matches
 	// arrive in source order. Capture names starting with "_" are not visited.
 	Visit(capture string, node *sitter.Node, src []byte, facts *FileFacts)
 }
 
-var all = []Language{golang{}, javascript{}, typescript{}}
+var all = []Language{golang{}, javascript{}, typescript{}, python{}, php{}, cLang{}, cpp{}, csharp{}}
 
 var byExt = func() map[string]Language {
 	m := map[string]Language{}
@@ -46,6 +48,20 @@ func ForPath(p string) Language {
 	return byExt[Ext(p)]
 }
 
+// Ecosystem returns the language that stands for all languages whose files can
+// import each other and share their package managers: "javascript" also for
+// TypeScript, "c" also for C++, and the language itself otherwise. It is the
+// value stored in Package.language.
+func Ecosystem(language string) string {
+	switch language {
+	case "typescript":
+		return "javascript"
+	case "cpp":
+		return "c"
+	}
+	return language
+}
+
 // Ext returns the lower-case extension of p with its dot.
 func Ext(p string) string {
 	return strings.ToLower(path.Ext(p))
@@ -58,4 +74,28 @@ func text(n *sitter.Node, src []byte) string {
 
 func line(n *sitter.Node) int {
 	return int(n.StartPosition().Row) + 1
+}
+
+// walker visits a syntax tree with a single cursor, which is much cheaper than
+// asking each node for its children.
+type walker struct {
+	cursor *sitter.TreeCursor
+	src    []byte
+}
+
+// children calls visit for every named child of the current node. The cursor is
+// on that child during the call and must be there again when it returns.
+func (w *walker) children(visit func(n *sitter.Node, field string)) {
+	if !w.cursor.GotoFirstChild() {
+		return
+	}
+	for {
+		if n := w.cursor.Node(); n.IsNamed() {
+			visit(n, w.cursor.FieldName())
+		}
+		if !w.cursor.GotoNextSibling() {
+			break
+		}
+	}
+	w.cursor.GotoParent()
 }

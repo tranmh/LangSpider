@@ -5,15 +5,18 @@ import type { Theme } from "../theme";
 import { isRunning, type IngestJob } from "../hooks";
 import { Icon, Logo } from "./Icon";
 import { Popover } from "./Popover";
+import type { ViewName } from "../viewState";
 import { SearchBox } from "./SearchBox";
 
 type Props = {
   repos: Repo[];
   repo: Repo | undefined;
   job: IngestJob | undefined;
+  view: ViewName;
   nodes: GraphNode[];
   truncated: boolean;
   theme: Theme;
+  onView: (view: ViewName) => void;
   onRepo: (id: string) => void;
   onAdd: () => void;
   onDelete: (repo: Repo) => void;
@@ -42,15 +45,17 @@ export function TopBar(props: Props) {
         )}
       </button>
       <nav className="segmented" aria-label="Graph">
-        <button aria-pressed="true">Files</button>
-        <button disabled title="The package graph is not available yet">
-          Packages <small>soon</small>
+        <button aria-pressed={props.view === "files"} onClick={() => props.onView("files")}>
+          Files
+        </button>
+        <button aria-pressed={props.view === "packages"} onClick={() => props.onView("packages")}>
+          Packages
         </button>
         <button disabled title="The call graph is not available yet">
           Calls <small>soon</small>
         </button>
       </nav>
-      <SearchBox nodes={props.nodes} truncated={props.truncated} onPick={props.onNode} />
+      <SearchBox noun={props.view === "packages" ? "package" : "file"} nodes={props.nodes} truncated={props.truncated} onPick={props.onNode} />
       <button
         className="icon-button"
         onClick={props.onTheme}

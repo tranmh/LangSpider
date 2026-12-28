@@ -1,14 +1,23 @@
 import { DirectedGraph } from "graphology";
 import Sigma from "sigma";
-import { extremityArrow, layerDashed, layerFill, pathLine, pathLoop, sdfCircle } from "sigma/rendering";
+import { extremityArrow, layerDashed, pathLine, pathLoop, sdfCircle, sdfDiamond, type FragmentLayer } from "sigma/rendering";
 import type { GraphNode } from "../api";
 import type { GraphColors } from "../theme";
 import type { SizeBy } from "../viewState";
-import type { Grouping } from "./grouping";
+import { markOf, type Grouping } from "./grouping";
 import { boundingBox, ForceLayout, initialPositions, positionsAround, removeOverlaps, shelfPositions, type Point } from "./layout";
 import { edgeWeights, type LoadedGraph } from "./model";
+import { canvasLabels, fullName } from "./names";
 
-type NodeAttributes = Point & { size: number; color: string; dimColor: string; label: string };
+type NodeAttributes = Point & {
+  size: number;
+  color: string;
+  core: string; // the inside; other than color for hollow nodes
+  dimColor: string;
+  dimCore: string;
+  shape: "circle" | "diamond";
+  label: string;
+};
 type EdgeAttributes = {
   size: number;
   color: string;
@@ -17,6 +26,7 @@ type EdgeAttributes = {
   gap: number;
   head: string;
   litColor: string;
+  litSize: number;
 };
 
 export type Appearance = { grouping: Grouping; sizeBy: SizeBy; colors: GraphColors };
@@ -41,6 +51,7 @@ const LABEL_SIZE = 11.5;
 const FOCUS_LABEL_SIZE = 13;
 const LABEL_MARGIN = 3; // between a node and its label
 const LABEL_SPACING = { x: 10, y: 5 }; // kept free between labels
+const RING_WIDTH = 3;
 const MIN_LABELED_SIZE = 5.5;
 const MAX_NEIGHBOR_LABELS = 30;
 const CROWD = 120; // more edges than this around a node are drawn thinner
@@ -49,6 +60,29 @@ const CROWD = 120; // more edges than this around a node are drawn thinner
 // same repo starts from the last one, so that files stay roughly where they were.
 const settledViews = new Map<string, Map<string, Point>>();
 const lastPositions = new Map<string, Map<string, Point>>();
+
+/** Fills a node, or with another colour for the core draws it as a ring. */
+function layerRing(): FragmentLayer {
+  const color = (name: string, source: string) => ({
+    name,
+    size: 4 as const,
+    type: WebGL2RenderingContext.UNSIGNED_BYTE,
+    normalized: true,
+    source,
+  });
+  return {
+    name: "ring",
+    uniforms: [],
+    attributes: [color("ringColor", "color"), color("coreColor", "core")],
+    glsl: `
+vec4 layer_ring(vec4 v_ringColor, vec4 v_coreColor) {
+  float width = min(${RING_WIDTH.toFixed(1)} * context.pixelToUV, 0.45 * context.shapeSize);
+  float inside = smoothstep(-context.aaWidth, context.aaWidth, -context.sdf - width);
+  return mix(v_ringColor, v_coreColor, inside);
+}
+`,
+  };
+}
 
 function createSigma(container: HTMLElement, colors: GraphColors) {
   return new Sigma(new DirectedGraph<NodeAttributes, EdgeAttributes>(), container, {
@@ -64,8 +98,9 @@ function createSigma(container: HTMLElement, colors: GraphColors) {
     },
     primitives: {
       nodes: {
-        shapes: [sdfCircle()],
-        layers: [layerFill()],
+        shapes: [sdfCircle(), sdfDiamond()],
+        variables: { core: { type: "color", default: "#000000" } },
+        layers: [layerRing()],
         label: { margin: LABEL_MARGIN },
       },
       edges: {
@@ -100,6 +135,8 @@ function styles(colors: GraphColors) {
         y: { attribute: "y" },
         size: { attribute: "size", defaultValue: 3 },
         color: { attribute: "color", defaultValue: colors.other },
+        core: { attribute: "core", defaultValue: colors.other },
+        shape: { attribute: "shape", defaultValue: "circle" },
         label: { attribute: "label" },
         labelColor: colors.label,
         labelSize: LABEL_SIZE,
@@ -114,7 +151,7 @@ function styles(colors: GraphColors) {
       },
       {
         whenState: "dim" as const,
-        then: { color: { attribute: "dimColor" } },
+        then: { color: { attribute: "dimColor" }, core: { attribute: "dimCore" } },
       },
       { whenState: "lit" as const, then: { depth: "topNodes" as const, labelColor: colors.ink } },
       {
@@ -149,9 +186,9 @@ function styles(colors: GraphColors) {
       { whenState: "dim" as const, then: { visibility: "hidden" as const } },
       {
         whenState: "lit" as const,
-        then: { color: { attribute: "litColor" }, opacity: 0.9, size: 1.4, head: "arrow", depth: "topEdges" as const },
+        then: { color: { attribute: "litColor" }, opacity: 0.9, size: { attribute: "litSize" }, head: "arrow", depth: "topEdges" as const },
       },
-      { whenState: "crowded" as const, then: { opacity: 0.4, size: 1 } },
+      { whenState: "crowded" as const, then: { opacity: 0.4 } },
     ],
   };
 }
@@ -266,9 +303,12 @@ export class Scene {
     const graph = new DirectedGraph<NodeAttributes, EdgeAttributes>();
     for (const n of data.nodes.values()) graph.addNode(n.id, this.nodeAttributes(n, positions.get(n.id)!));
     for (const e of data.edges.values()) graph.addDirectedEdgeWithKey(e.id, e.source, e.target, this.edgeAttributes(e.id));
+    // Setting the graph may render, and then nothing may refer to old nodes.
+    this.labeled.clear();
+    this.labelCandidates = [];
+    this.focus = "";
     this.sigma.setCustomBBox(null);
     this.sigma.setGraph(graph);
-    this.labeled.clear();
     this.sigma.setNodesState(graph.nodes(), { labeled: false });
     this.setAppearance(this.appearance!);
     this.applyFilters();
@@ -305,7 +345,7 @@ export class Scene {
 
   private shelve(data: LoadedGraph, positions: Map<string, Point>) {
     const isolated = [...data.nodes.values()].filter((n) => !positions.has(n.id));
-    isolated.sort((a, b) => a.path.localeCompare(b.path));
+    isolated.sort((a, b) => fullName(a).localeCompare(fullName(b)));
     shelfPositions(isolated, positions);
   }
 
@@ -357,20 +397,26 @@ export class Scene {
   // Appearance
 
   private nodeAttributes(n: GraphNode, p: Point): NodeAttributes {
-    return { ...p, size: 3, color: "", dimColor: "", label: n.label };
+    return { ...p, size: 3, color: "", core: "", dimColor: "", dimCore: "", shape: n.builtin ? "diamond" : "circle", label: n.label };
   }
 
   private edgeAttributes(id: string): EdgeAttributes {
     const typeOnly = this.data!.edges.get(id)!.typeOnly;
-    return { size: 1, color: "", litColor: "", opacity: 1, head: "none", ...(typeOnly ? DASHED : SOLID) };
+    return { size: 1, color: "", litColor: "", litSize: 1, opacity: 1, head: "none", ...(typeOnly ? DASHED : SOLID) };
   }
 
   private setAppearance(appearance: Appearance) {
     const data = this.data!;
     this.appearance = appearance;
     const { grouping, sizeBy, colors } = appearance;
-    const value = (n: GraphNode) =>
-      sizeBy === "in" ? n.inDegree : sizeBy === "out" ? n.outDegree : sizeBy === "loc" ? n.loc : n.inDegree + n.outDegree;
+    const values: Record<SizeBy, (n: GraphNode) => number> = {
+      degree: (n) => n.inDegree + n.outDegree,
+      in: (n) => n.inDegree,
+      out: (n) => n.outDegree,
+      files: (n) => n.files ?? 0,
+      loc: (n) => n.loc,
+    };
+    const value = values[sizeBy];
     let max = 1;
     for (const n of data.nodes.values()) max = Math.max(max, value(n));
     const order = data.nodes.size;
@@ -378,9 +424,7 @@ export class Scene {
     const smallest = clamp(6.5 - Math.log2(order) * 0.42, 2, 4.5);
     const largest = clamp(24 - Math.log2(order) * 1.1, 12, 17);
 
-    const names = new Map<string, number>();
-    for (const n of data.nodes.values()) names.set(n.label, (names.get(n.label) ?? 0) + 1);
-
+    const labels = canvasLabels(data.nodes);
     const color = new Map<string, string>();
     this.sigma.setStyles(styles(colors) as Parameters<typeof this.sigma.setStyles>[0]);
     this.graph.updateEachNodeAttributes(
@@ -389,16 +433,19 @@ export class Scene {
         const slot = grouping.slotOf(n);
         const c = slot === null ? colors.other : colors.series[slot];
         color.set(id, c);
+        const dimColor = mix(c, colors.surface, 0.82);
+        const hollow = markOf(n) !== "disc";
         return {
           ...attr,
           size: smallest + (largest - smallest) * Math.sqrt(value(n) / max),
           color: c,
-          dimColor: mix(c, colors.surface, 0.82),
-          // A dozen "index.ts" labels are of no use without their directory.
-          label: names.get(n.label)! > 1 ? n.path.split("/").slice(-2).join("/") : n.label,
+          core: hollow ? colors.surface : c,
+          dimColor,
+          dimCore: hollow ? colors.surface : dimColor,
+          label: labels.get(id)!,
         };
       },
-      { attributes: ["size", "color", "dimColor", "label"] },
+      { attributes: ["size", "color", "core", "dimColor", "dimCore", "label"] },
     );
 
     const edges = this.graph.size;
@@ -409,19 +456,22 @@ export class Scene {
       (id, attr, source, target) => {
         // An import of a whole package shares the ink of one import, or dense
         // Go graphs turn into fog.
-        const share = edges > 1000 ? Math.max(0.35, Math.sqrt(weights.get(id)!)) : 1;
+        const { typeOnly, weight } = data.edges.get(id)!;
+        const share = edges > 1000 && !weight ? Math.max(0.35, Math.sqrt(weights.get(id)!)) : 1;
         const sameGroup = color.get(source) === color.get(target);
+        const size = (edges > 4000 ? 0.7 : 1) * (weight ? 0.8 + 0.5 * Math.min(6, Math.log2(weight)) : 1);
         return {
           ...attr,
           // Links between groups are neutral, so that the groups stand out.
           color: sameGroup ? color.get(source)! : colors.edge,
           litColor: mix(color.get(source)!, colors.ink, 0.35),
-          opacity: opacity * share * (data.edges.get(id)!.typeOnly ? 0.7 : 1),
-          size: edges > 4000 ? 0.7 : 1,
+          opacity: opacity * share * (typeOnly ? 0.7 : 1),
+          size,
+          litSize: weight ? Math.max(1.2, size) : 1.4,
           head: arrows ? "arrow" : "none",
         };
       },
-      { attributes: ["color", "litColor", "opacity", "size", "head"] },
+      { attributes: ["color", "litColor", "litSize", "opacity", "size", "head"] },
     );
     this.highlight();
   }

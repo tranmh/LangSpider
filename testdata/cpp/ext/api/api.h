@@ -1,0 +1,3 @@
+namespace api {
+class Api;
+}

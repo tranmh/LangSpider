@@ -1,0 +1,1 @@
+{"packages": [{"name": "nesbot/carbon", "autoload": {"psr-4": {"Carbon\\": "src/Carbon/"}}}], "packages-dev": []}

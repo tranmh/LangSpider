@@ -51,13 +51,13 @@ func TestReplaceAndRead(t *testing.T) {
 	snapshot := Snapshot{
 		Repo: Repo{ID: id, Name: "test", URL: "/test", Commit: "abc"},
 		Files: []File{
-			{"a/hub.go", "go", 10}, {"a/one.go", "go", 1}, {"a/two.go", "go", 2},
-			{"b/x.ts", "typescript", 3}, {"b/lonely.ts", "typescript", 4},
+			{Path: "a/hub.go", Language: "go", LOC: 10}, {Path: "a/one.go", Language: "go", LOC: 1}, {Path: "a/two.go", Language: "go", LOC: 2},
+			{Path: "b/x.ts", Language: "typescript", LOC: 3}, {Path: "b/lonely.ts", Language: "typescript", LOC: 4},
 		},
 		Imports: []FileImport{
 			{Source: "a/one.go", Target: "a/hub.go", Raw: "m/a", Line: 3, Kind: "static", Count: 2},
 			{Source: "a/two.go", Target: "a/hub.go", Raw: "m/a", Line: 4, Kind: "static", Count: 1},
-			{Source: "b/x.ts", Target: "a/hub.go", Raw: "../a/hub", Line: 1, Kind: "dynamic", Count: 1, TypeOnly: true},
+			{Source: "b/x.ts", Target: "a/hub.go", Raw: "../a/hub", Line: 1, Kind: "dynamic", Count: 1, TypeOnly: true, Ambiguous: true},
 			{Source: "a/hub.go", Target: "a/one.go", Raw: "m/b", Line: 5, Kind: "static", Count: 1},
 		},
 	}
@@ -93,7 +93,7 @@ func TestReplaceAndRead(t *testing.T) {
 		t.Errorf("got  %+v\nwant %+v", g.Nodes[0], wantNode)
 	}
 	wantEdge := Edge{ID: "imports:file:b/x.ts->file:a/hub.go", Source: "file:b/x.ts", Target: "file:a/hub.go", Kind: "imports",
-		Count: 1, Raw: "../a/hub", Line: 1, ImportKind: "dynamic", TypeOnly: true}
+		Count: 1, Raw: "../a/hub", Line: 1, ImportKind: "dynamic", TypeOnly: true, Ambiguous: true}
 	if !slices.Contains(g.Edges, wantEdge) {
 		t.Errorf("missing %+v in %+v", wantEdge, g.Edges)
 	}
@@ -131,11 +131,11 @@ func TestReplaceAndRead(t *testing.T) {
 		total     Total
 		truncated bool
 	}{
-		{Neighborhood{"b/x.ts", 1, Out, 9}, []string{"b/x.ts", "a/hub.go"}, 1, Total{2, 1}, false},
-		{Neighborhood{"b/x.ts", 1, In, 9}, []string{"b/x.ts"}, 0, Total{1, 0}, false},
-		{Neighborhood{"b/x.ts", 3, Out, 9}, []string{"b/x.ts", "a/hub.go", "a/one.go"}, 3, Total{3, 3}, false},
-		{Neighborhood{"b/x.ts", 2, Both, 9}, []string{"b/x.ts", "a/hub.go", "a/one.go", "a/two.go"}, 4, Total{4, 4}, false},
-		{Neighborhood{"b/x.ts", 2, Both, 3}, []string{"b/x.ts", "a/hub.go", "a/one.go"}, 3, Total{4, 3}, true},
+		{Neighborhood{"file:b/x.ts", 1, Out, 9}, []string{"b/x.ts", "a/hub.go"}, 1, Total{2, 1}, false},
+		{Neighborhood{"file:b/x.ts", 1, In, 9}, []string{"b/x.ts"}, 0, Total{1, 0}, false},
+		{Neighborhood{"file:b/x.ts", 3, Out, 9}, []string{"b/x.ts", "a/hub.go", "a/one.go"}, 3, Total{3, 3}, false},
+		{Neighborhood{"file:b/x.ts", 2, Both, 9}, []string{"b/x.ts", "a/hub.go", "a/one.go", "a/two.go"}, 4, Total{4, 4}, false},
+		{Neighborhood{"file:b/x.ts", 2, Both, 3}, []string{"b/x.ts", "a/hub.go", "a/one.go"}, 3, Total{4, 3}, true},
 	} {
 		g, err := c.Neighbors(ctx, id, tt.n)
 		if err != nil {
@@ -149,7 +149,7 @@ func TestReplaceAndRead(t *testing.T) {
 			t.Errorf("%+v: got %v, %d edges, %+v, truncated %v", tt.n, paths, len(g.Edges), g.Total, g.Truncated)
 		}
 	}
-	if _, err := c.Neighbors(ctx, id, Neighborhood{"nope.go", 1, Both, 9}); !errors.Is(err, ErrNodeNotFound) {
+	if _, err := c.Neighbors(ctx, id, Neighborhood{"file:nope.go", 1, Both, 9}); !errors.Is(err, ErrNodeNotFound) {
 		t.Errorf("neighbors of a missing file: %v", err)
 	}
 
@@ -159,7 +159,8 @@ func TestReplaceAndRead(t *testing.T) {
 	}
 	wantStats := &Stats{Files: 5, LOC: 20, ImportEdges: 4,
 		Languages:   []LanguageStats{{"go", 3, 13}, {"typescript", 2, 7}},
-		Directories: []DirectoryStats{{"a", 3, 4}, {"b", 2, 0}}}
+		Directories: []DirectoryStats{{"a", 3, 4}, {"b", 2, 0}},
+		Packages:    PackageStats{Languages: []PackageLanguageStats{}}, Dependencies: []DeclaredDependency{}}
 	if !reflect.DeepEqual(stats, wantStats) {
 		t.Errorf("stats: got %+v, want %+v", stats, wantStats)
 	}

@@ -1,19 +1,32 @@
-export function Swatch({ slot }: { slot: number | null }) {
+import type { GraphNode } from "../api";
+import { ecosystemName, languageName } from "../format";
+import { markOf, type Mark } from "../graph/grouping";
+import { splitName } from "../graph/names";
+
+/** The mark of a node on the canvas. */
+export function Swatch({ slot, mark = "disc" }: { slot: number | null; mark?: Mark }) {
   const color = slot === null ? "var(--series-other)" : `var(--series-${slot + 1})`;
-  return <span className="swatch" style={{ background: color }} />;
+  return <span className={`swatch swatch-${mark}`} style={{ color }} />;
 }
 
-/** A path with its file name emphasised; the directory is cut first. */
-export function Path({ path }: { path: string }) {
-  const i = path.lastIndexOf("/") + 1;
+/** The shape alone, as colours on the canvas depend on the grouping. */
+export const PackageMark = ({ node }: { node: GraphNode }) => <Swatch slot={null} mark={markOf(node)} />;
+
+export const languageLabel = (n: GraphNode) => (n.kind === "package" ? ecosystemName(n.language) : languageName(n.language));
+
+/** A path or package name with its last part emphasised; the rest is cut first. */
+export function Name({ node }: { node: Pick<GraphNode, "kind" | "label" | "path" | "language"> }) {
+  const [parent, name] = splitName(node);
   return (
-    <span className="path" title={path}>
-      {i > 0 && (
+    <span className="path" title={parent + name}>
+      {parent && (
         <span className="path-dir">
-          <bdi>{path.slice(0, i)}</bdi>
+          <bdi>{parent}</bdi>
         </span>
       )}
-      <span className="path-name">{path.slice(i)}</span>
+      <span className="path-name">{name}</span>
     </span>
   );
 }
+
+export const Path = ({ path }: { path: string }) => <Name node={{ kind: "file", label: path, language: "", path }} />;

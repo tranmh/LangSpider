@@ -1,0 +1,32 @@
+Acme.Core: src/Core/Entity.cs src/Core/EntityPlain.cs src/Core/Util.cs
+Acme.Core.Models: src/Core/Models/Line.cs src/Core/Models/Money.cs src/Core/Models/Order.Totals.cs src/Core/Models/Order.cs src/Core/Models/Status.cs
+Acme.Core.Text: src/Core/Text/Formatter.cs
+App: src/App/GlobalUsings.cs src/App/Program.cs
+Microsoft.Extensions.DependencyInjection: src/App/Extensions.cs src/App/Util.cs
+builtin Microsoft.Extensions.DependencyInjection (external)
+external NUnit 3.13.0
+external Serilog.Sinks.File 5.0.0
+external Some.Vendor 
+external StyleCop.Analyzers 1.1.118
+builtin System
+builtin System.Collections.Generic
+external Tool 1
+external newtonsoft.json 13.0.3
+tests: tests/Loose.cs
+Acme.Core.Models -> Acme.Core 4/2
+Acme.Core.Models -> Acme.Core.Text 1/1
+Acme.Core.Models -> newtonsoft.json 1/1
+Acme.Core.Text -> Acme.Core.Models 1/1
+App -> Acme.Core 1/1
+App -> Acme.Core.Models 5/2
+App -> Acme.Core.Text 1/1
+App -> Serilog.Sinks.File 1/1
+App -> Some.Vendor 1/1
+Microsoft.Extensions.DependencyInjection -> Acme.Core.Models 1/1
+tests -> Acme.Core 1/1
+tests -> NUnit 1/1
+declares Serilog.Sinks.File 5.0.0 runtime in src/Core/Core.csproj
+declares StyleCop.Analyzers 1.1.118 dev in src/Core/Core.csproj
+declares newtonsoft.json 13.0.3 runtime in src/Core/Core.csproj
+declares NUnit 3.13.0 runtime in tests/packages.config
+declares Tool 1 dev in tests/packages.config

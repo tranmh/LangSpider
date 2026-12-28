@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import type { Stats } from "../api";
-import { count, languageName } from "../format";
+import { count, ecosystemName, languageName } from "../format";
 import { languageSlots } from "../graph/grouping";
-import { LIMITS, type ColorBy, type SizeBy, type ViewState } from "../viewState";
+import { LIMITS, type ColorBy, type SizeBy, type ViewName, type ViewState } from "../viewState";
 import { Icon } from "./Icon";
 import { Swatch } from "./Swatch";
 
@@ -13,29 +13,39 @@ type Props = {
   onChange: (changes: Partial<ViewState>) => void;
 };
 
-const colorOptions: [ColorBy, string][] = [
-  ["directory", "Directory"],
+const colorOptions = (view: ViewName): [ColorBy, string][] => [
+  ["directory", view === "packages" ? "Namespace" : "Directory"],
   ["community", "Cluster"],
   ["language", "Language"],
 ];
 
-const sizeOptions: [SizeBy, string][] = [
-  ["degree", "All links"],
-  ["in", "Imported by"],
-  ["out", "Imports"],
-  ["loc", "Lines"],
-];
+const sizeOptions: Record<ViewName, [SizeBy, string][]> = {
+  files: [
+    ["degree", "All links"],
+    ["in", "Imported by"],
+    ["out", "Imports"],
+    ["loc", "Lines"],
+  ],
+  packages: [
+    ["degree", "All links"],
+    ["in", "Used by"],
+    ["out", "Depends on"],
+    ["files", "Files"],
+    ["loc", "Lines"],
+  ],
+};
 
 export function FilterRail({ stats, view, legend, onChange }: Props) {
+  const packages = view.view === "packages";
   return (
     <aside className="rail" aria-label="Filters">
       <Section title="Colour by">
-        <Segmented options={colorOptions} value={view.colorBy} onChange={(colorBy) => onChange({ colorBy })} />
+        <Segmented options={colorOptions(view.view)} value={view.colorBy} onChange={(colorBy) => onChange({ colorBy })} />
         {legend}
       </Section>
       <Section title="Size by">
         <select value={view.sizeBy} aria-label="Size by" onChange={(e) => onChange({ sizeBy: e.target.value as SizeBy })}>
-          {sizeOptions.map(([value, label]) => (
+          {sizeOptions[view.view].map(([value, label]) => (
             <option key={value} value={value}>
               {label}
             </option>
@@ -47,25 +57,48 @@ export function FilterRail({ stats, view, legend, onChange }: Props) {
           <Section title="Languages">
             <Languages stats={stats} view={view} onChange={onChange} />
           </Section>
-          <Section title="Links">
-            <Check checked={view.typeOnly} onChange={(typeOnly) => onChange({ typeOnly })}>
-              Type-only imports
-            </Check>
+          <Section title={packages ? "Show" : "Links"}>
+            {packages ? (
+              <>
+                <Check checked={view.external} onChange={(external) => onChange({ external })}>
+                  <span className="check-label">External packages</span>
+                  <span className="num muted">{count(stats.packages.external)}</span>
+                </Check>
+                <Check checked={view.builtin} onChange={(builtin) => onChange({ builtin })}>
+                  <span className="check-label">Standard library</span>
+                  <span className="num muted">{count(stats.packages.builtin)}</span>
+                </Check>
+              </>
+            ) : (
+              <Check checked={view.typeOnly} onChange={(typeOnly) => onChange({ typeOnly })}>
+                Type-only imports
+              </Check>
+            )}
             <Check checked={view.isolated} onChange={(isolated) => onChange({ isolated })}>
-              Unconnected files
+              Unconnected {view.view}
             </Check>
           </Section>
-          <Section title="Files shown">
-            <LimitSlider limit={view.limit} total={stats.files} onChange={(limit) => onChange({ limit })} />
+          <Section title={packages ? "Packages shown" : "Files shown"}>
+            <LimitSlider
+              limit={view.limit}
+              total={packages ? packageTotal(stats, view) : stats.files}
+              noun={view.view}
+              onChange={(limit) => onChange({ limit })}
+            />
           </Section>
-          <Section title="Folder" grow>
-            <Folders stats={stats} prefix={view.pathPrefix} onChange={(pathPrefix) => onChange({ pathPrefix })} />
-          </Section>
+          {!packages && (
+            <Section title="Folder" grow>
+              <Folders stats={stats} prefix={view.pathPrefix} onChange={(pathPrefix) => onChange({ pathPrefix })} />
+            </Section>
+          )}
         </>
       )}
     </aside>
   );
 }
+
+const packageTotal = ({ packages }: Stats, view: ViewState) =>
+  packages.internal + (view.external ? packages.external : 0) + (view.builtin ? packages.builtin : 0);
 
 function Section({ title, grow, children }: { title: string; grow?: boolean; children: ReactNode }) {
   return (
@@ -103,13 +136,17 @@ function Check(props: { checked: boolean; onChange: (checked: boolean) => void; 
 }
 
 function Languages({ stats, view, onChange }: { stats: Stats } & Pick<Props, "view" | "onChange">) {
-  const all = stats.languages.map((l) => l.name);
+  const packages = view.view === "packages";
+  const languages = packages
+    ? stats.packages.languages.map((l) => ({ name: l.name, count: l.internal, title: `${ecosystemName(l.name)}: ${count(l.internal)} internal packages` }))
+    : stats.languages.map((l) => ({ name: l.name, count: l.files, title: undefined }));
+  const all = languages.map((l) => l.name);
   const active = view.languages.length ? view.languages : all;
   function toggle(name: string, on: boolean) {
     const next = all.filter((l) => (l === name ? on : active.includes(l)));
     onChange({ languages: next.length === all.length ? [] : next });
   }
-  return stats.languages.map((l) => (
+  return languages.map((l) => (
     <Check
       key={l.name}
       checked={active.includes(l.name)}
@@ -118,13 +155,15 @@ function Languages({ stats, view, onChange }: { stats: Stats } & Pick<Props, "vi
       onChange={(on) => toggle(l.name, on)}
     >
       {view.colorBy === "language" && <Swatch slot={languageSlots[l.name] ?? null} />}
-      <span className="check-label">{languageName(l.name)}</span>
-      <span className="num muted">{count(l.files)}</span>
+      <span className="check-label" title={l.title}>
+        {packages ? ecosystemName(l.name) : languageName(l.name)}
+      </span>
+      <span className="num muted">{count(l.count)}</span>
     </Check>
   ));
 }
 
-function LimitSlider({ limit, total, onChange }: { limit: number; total: number; onChange: (limit: number) => void }) {
+function LimitSlider({ limit, total, noun, onChange }: { limit: number; total: number; noun: string; onChange: (limit: number) => void }) {
   // Steps beyond the first that covers the whole repo change nothing.
   const enough = LIMITS.findIndex((l) => l >= total);
   const steps = enough < 0 ? LIMITS : LIMITS.slice(0, enough + 1);
@@ -146,7 +185,7 @@ function LimitSlider({ limit, total, onChange }: { limit: number; total: number;
         max={steps.length - 1}
         value={index}
         disabled={steps.length === 1}
-        aria-label="Maximum number of files"
+        aria-label={`Maximum number of ${noun}`}
         aria-valuetext={shown}
         onChange={(e) => setIndex(Number(e.target.value))}
       />

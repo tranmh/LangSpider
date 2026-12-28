@@ -21,13 +21,14 @@ import (
 // goroutine after each file.
 func Files(ctx context.Context, paths []string, read func(path string) ([]byte, error), progress func(done, total int)) ([]lang.FileFacts, error) {
 	facts := make([]lang.FileFacts, len(paths))
+	cppOnly := onlyCPP(paths)
 	jobs := make(chan int)
 	done := make(chan struct{})
 
 	var wg sync.WaitGroup
 	for range min(runtime.GOMAXPROCS(0), len(paths)) {
 		wg.Go(func() {
-			w := newWorker()
+			w := newWorker(cppOnly)
 			defer w.close()
 			for i := range jobs {
 				facts[i] = w.file(paths[i], read)
@@ -70,13 +71,15 @@ type worker struct {
 	parser  *sitter.Parser
 	cursor  *sitter.QueryCursor
 	queries map[*sitter.Language]*sitter.Query
+	cppOnly bool // see lang.ForHeader
 }
 
-func newWorker() *worker {
+func newWorker(cppOnly bool) *worker {
 	return &worker{
 		parser:  sitter.NewParser(),
 		cursor:  sitter.NewQueryCursor(),
 		queries: map[*sitter.Language]*sitter.Query{},
+		cppOnly: cppOnly,
 	}
 }
 
@@ -104,6 +107,10 @@ func (w *worker) file(path string, read func(string) ([]byte, error)) (facts lan
 		return facts
 	}
 	facts.LOC = countLines(src)
+	if lang.Ext(path) == ".h" {
+		l = lang.ForHeader(src, w.cppOnly)
+		facts.Language = l.Name()
+	}
 
 	grammar := l.Grammar(lang.Ext(path))
 	query, err := w.query(l, grammar)
@@ -126,6 +133,10 @@ func (w *worker) file(path string, read func(string) ([]byte, error)) (facts lan
 	if n := firstError(root); n != nil {
 		facts.Err = fmt.Sprintf("syntax error at line %d", n.StartPosition().Row+1)
 	}
+	if query == nil {
+		l.Visit("", root, src, &facts)
+		return facts
+	}
 	names := query.CaptureNames()
 	matches := w.cursor.Matches(query, root, src)
 	for m := matches.Next(); m != nil; m = matches.Next() {
@@ -138,9 +149,13 @@ func (w *worker) file(path string, read func(string) ([]byte, error)) (facts lan
 	return facts
 }
 
+// query returns the compiled query of a language, or nil if it has none.
 func (w *worker) query(l lang.Language, grammar *sitter.Language) (*sitter.Query, error) {
 	if q := w.queries[grammar]; q != nil {
 		return q, nil
+	}
+	if l.Query() == "" {
+		return nil, nil
 	}
 	q, qerr := sitter.NewQuery(grammar, l.Query())
 	if qerr != nil {
@@ -161,6 +176,19 @@ func firstError(n *sitter.Node) *sitter.Node {
 		}
 	}
 	return n
+}
+
+// onlyCPP reports whether there are C++ but no C sources, headers aside.
+func onlyCPP(paths []string) bool {
+	cpp := false
+	for _, p := range paths {
+		if ext := lang.Ext(p); ext == ".c" {
+			return false
+		} else if l := lang.ForPath(p); l != nil && l.Name() == "cpp" {
+			cpp = true
+		}
+	}
+	return cpp
 }
 
 func countLines(src []byte) int {

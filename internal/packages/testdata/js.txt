@@ -1,0 +1,20 @@
+@acme/ui/src: packages/ui/src/button.ts packages/ui/src/index.ts
+external @scope/pkg 
+app: packages/app/index.mjs
+app/lib: packages/app/lib/helper.cjs
+builtin fs
+external lodash 
+builtin path
+external react 
+src: src/a.ts src/b.ts src/config.ts src/dup.js src/dup.ts src/legacy.js src/main.ts src/special-x.ts src/types.d.ts
+src/components: src/components/index.tsx src/components/lazy.jsx
+src/util: src/util/alias.ts
+app -> @acme/ui/src 1/1
+app -> app/lib 1/1
+src -> @acme/ui/src 2/1
+src -> @scope/pkg 1/1
+src -> lodash 1/1
+src -> react 1/1
+src -> src/components 2/2
+src -> src/util 2/2
+src/components -> src 1/1

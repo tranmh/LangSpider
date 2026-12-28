@@ -1,12 +1,14 @@
 import { UndirectedGraph } from "graphology";
 import louvain from "graphology-communities-louvain";
 import type { Graph, GraphEdge, GraphNode } from "../api";
+import type { ViewName } from "../viewState";
 
 /** The part of a repo that is on the canvas: a server response plus expansions. */
 export type LoadedGraph = {
   repo: string;
   /** Identifies the content: repo, version and filters. */
   view: string;
+  kind: ViewName;
   /** Changes on every fetch, but not when nodes are added by an expansion. */
   key: number;
   nodes: Map<string, GraphNode>;
@@ -20,12 +22,13 @@ export type LoadedGraph = {
 
 let nextKey = 1;
 
-export function loadedGraph(repo: string, view: string, g: Graph): LoadedGraph {
+export function loadedGraph(repo: string, view: string, kind: ViewName, g: Graph): LoadedGraph {
   const nodes = new Map(g.nodes.map((n) => [n.id, n]));
   const edges = new Map(g.edges.filter((e) => nodes.has(e.source) && nodes.has(e.target)).map((e) => [e.id, e]));
   return {
     repo,
     view,
+    kind,
     key: nextKey++,
     nodes,
     edges,
@@ -54,14 +57,15 @@ export function expandGraph(g: LoadedGraph, origin: string, nodes: GraphNode[], 
 /**
  * Weight of each edge by id, so that every import statement counts the same:
  * one Go import links to all files of a package, which would otherwise pull as
- * strongly as that many imports.
+ * strongly as that many imports. Between packages the number of imports counts,
+ * but a hundred do not pull a hundred times as strongly as one.
  */
 export function edgeWeights(edges: Iterable<GraphEdge>): Map<string, number> {
   const statement = (e: GraphEdge) => `${e.source}\n${e.line}\n${e.raw}`;
   const fanOut = new Map<string, number>();
   const all = [...edges];
   for (const e of all) fanOut.set(statement(e), (fanOut.get(statement(e)) ?? 0) + 1);
-  return new Map(all.map((e) => [e.id, 1 / fanOut.get(statement(e))!]));
+  return new Map(all.map((e) => [e.id, e.weight ? 1 + Math.log2(e.weight) : 1 / fanOut.get(statement(e))!]));
 }
 
 /** Louvain communities, numbered by size. Files without imports are left out. */

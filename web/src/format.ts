@@ -17,9 +17,16 @@ const languageNames: Record<string, string> = {
   csharp: "C#",
 };
 
-export const languageName = (id: string) => languageNames[id] ?? id;
+// Packages are shared by the languages of an ecosystem, which the server names
+// after one of them (see lang.Ecosystem).
+const ecosystems: Record<string, { name: string; languages: string[] }> = {
+  javascript: { name: "JavaScript / TypeScript", languages: ["javascript", "typescript"] },
+  c: { name: "C / C++", languages: ["c", "cpp"] },
+};
 
-export function splitPath(path: string): [dir: string, name: string] {
-  const i = path.lastIndexOf("/") + 1;
-  return [path.slice(0, i), path.slice(i)];
-}
+export const ecosystemName = (id: string) => ecosystems[id]?.name ?? languageName(id);
+export const languagesOf = (ecosystem: string) => ecosystems[ecosystem]?.languages ?? [ecosystem];
+export const ecosystemOf = (language: string) =>
+  Object.keys(ecosystems).find((id) => ecosystems[id].languages.includes(language)) ?? language;
+
+export const languageName = (id: string) => languageNames[id] ?? id;

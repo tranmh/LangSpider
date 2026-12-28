@@ -19,6 +19,10 @@ import (
 //	Function  repo, id              id is "<path>#<qualifiedName>@<line>:<col>" of the definition
 //	Type      repo, id              id is "<path>#<qualifiedName>", path being the defining file
 //
+// Package.language is the ecosystem (lang.Ecosystem): "javascript" also for
+// TypeScript and "c" also for C++. Which name a package has is described in
+// internal/packages.
+//
 // A type reopened across files (C# partial classes, C++ namespaces) is a single
 // node: its id uses the first defining file in path order.
 //

@@ -3,13 +3,14 @@ import type { GraphNode } from "../api";
 import { count } from "../format";
 import { Icon } from "./Icon";
 import { Popover } from "./Popover";
-import { Path } from "./Swatch";
+import { fullName, splitName } from "../graph/names";
+import { Name, PackageMark } from "./Swatch";
 
 const MAX_RESULTS = 12;
 
-type Props = { nodes: GraphNode[]; truncated: boolean; onPick: (id: string) => void };
+type Props = { noun: "file" | "package"; nodes: GraphNode[]; truncated: boolean; onPick: (id: string) => void };
 
-export function SearchBox({ nodes, truncated, onPick }: Props) {
+export function SearchBox({ noun, nodes, truncated, onPick }: Props) {
   const [query, setQuery] = useState("");
   const [open, setOpen] = useState(false);
   const [active, setActive] = useState(0);
@@ -53,11 +54,11 @@ export function SearchBox({ nodes, truncated, onPick }: Props) {
         ref={input}
         type="text"
         role="combobox"
-        aria-label="Search files"
+        aria-label={`Search ${noun}s`}
         aria-expanded={showResults}
         aria-controls="search-results"
         aria-activedescendant={showResults && results.length ? `search-${active}` : undefined}
-        placeholder="Search files"
+        placeholder={`Search ${noun}s`}
         value={query}
         spellCheck={false}
         autoComplete="off"
@@ -90,8 +91,9 @@ export function SearchBox({ nodes, truncated, onPick }: Props) {
                 onPointerDown={(e) => e.preventDefault()}
                 onClick={() => pick(n)}
               >
-                <Path path={n.path} />
-                <span className="num muted" title="Imports in and out">
+                {n.kind === "package" && <PackageMark node={n} />}
+                <Name node={n} />
+                <span className="num muted" title="Links in and out">
                   {count(n.inDegree + n.outDegree)}
                 </span>
               </li>
@@ -99,11 +101,11 @@ export function SearchBox({ nodes, truncated, onPick }: Props) {
           </ul>
           <p className="menu-foot">
             {results.length === 0
-              ? "No file matches"
+              ? `No ${noun} matches`
               : results.length > MAX_RESULTS
                 ? `${count(results.length)} matches, showing the best ${MAX_RESULTS}`
                 : `${count(results.length)} ${results.length === 1 ? "match" : "matches"}`}
-            {truncated && ` among the ${count(nodes.length)} files shown`}
+            {truncated && ` among the ${count(nodes.length)} ${noun}s shown`}
           </p>
         </Popover>
       )}
@@ -111,14 +113,14 @@ export function SearchBox({ nodes, truncated, onPick }: Props) {
   );
 }
 
-/** Best matches first: file name before path, substrings before scattered letters. */
+/** Best matches first: last part before the full name, substrings before scattered letters. */
 function search(nodes: GraphNode[], query: string): GraphNode[] {
   const q = query.trim().toLowerCase();
   if (!q) return [];
   const scored: { n: GraphNode; score: number }[] = [];
   for (const n of nodes) {
-    const path = n.path.toLowerCase();
-    const name = path.slice(path.lastIndexOf("/") + 1);
+    const path = fullName(n).toLowerCase();
+    const name = splitName(n)[1].toLowerCase();
     let score: number;
     if (name.startsWith(q)) score = 0;
     else if (name.includes(q)) score = 1;
@@ -135,7 +137,7 @@ function search(nodes: GraphNode[], query: string): GraphNode[] {
       (a, b) =>
         a.score - b.score ||
         b.n.inDegree + b.n.outDegree - (a.n.inDegree + a.n.outDegree) ||
-        a.n.path.length - b.n.path.length,
+        fullName(a.n).length - fullName(b.n).length,
     )
     .map((s) => s.n);
 }

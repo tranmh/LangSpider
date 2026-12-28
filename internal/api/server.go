@@ -47,6 +47,7 @@ func newHandler(db DB, ing Ingester, ui fs.FS) http.Handler {
 	mux.HandleFunc("GET /api/repos/{id}/events", handleEvents(ing))
 	mux.HandleFunc("GET /api/repos/{id}/graph", handleGraph(db))
 	mux.HandleFunc("GET /api/repos/{id}/neighbors", handleNeighbors(db))
+	mux.HandleFunc("GET /api/repos/{id}/details", handleDetails(db))
 	mux.HandleFunc("GET /api/repos/{id}/stats", handleStats(db))
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "not found")

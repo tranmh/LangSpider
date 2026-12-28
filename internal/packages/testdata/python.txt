@@ -1,0 +1,35 @@
+external PyYAML 
+builtin __future__
+app: src/app/__init__.py src/app/core.py src/app/types.pyi src/app/util.py
+app.db: src/app/db/__init__.py src/app/db/models.py
+builtin collections
+builtin json
+nspkg: nspkg/leaf.py
+external opencv-python-headless >=4
+builtin os
+external protobuf 
+external pytest 
+external requests >=2,<3
+scripts: scripts/job.py scripts/sibling.py
+tests: tests/conftest.py tests/test_app.py
+tools/lib: tools/lib/helpers_on_path.py
+builtin types
+builtin typing
+external unused-lib ==1.0
+app -> PyYAML 1/1
+app -> app.db 4/1
+app -> opencv-python-headless 1/1
+app -> protobuf 1/1
+app -> requests 1/1
+app -> tools/lib 1/1
+app.db -> app 1/1
+scripts -> app 1/1
+scripts -> nspkg 1/1
+scripts -> tests 1/1
+tests -> app 1/1
+tests -> pytest 1/1
+declares PyYAML  runtime in pyproject.toml
+declares opencv-python-headless >=4 optional in pyproject.toml
+declares pytest  dev in pyproject.toml
+declares requests >=2,<3 runtime in pyproject.toml
+declares unused-lib ==1.0 runtime in pyproject.toml

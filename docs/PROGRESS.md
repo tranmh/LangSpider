@@ -8,8 +8,8 @@ Status values: pending, coding, in review, fixing, done.
 |---|------|--------|--------|-------|
 | 1 | Scaffolding: Go module, docker-compose (Neo4j), Makefile, schema, health endpoint, Vite shell | done | 78e54ba | neo4j-go-driver v6, Neo4j 5.26 community + APOC, React 19 / Vite 8 |
 | 2 | Repo walk + tree-sitter extraction for Go and TS/JS; files graph end to end | done | 55fc828 | go-tree-sitter 0.25; edges match the TypeScript compiler on 3 repos and an independent Go resolver on 3 repos | |
-| 3 | UI shell with Sigma canvas on the files view | done | (next log line) | sigma 4.1, graphology 0.26; ~60 fps on 2,000 nodes with a GPU (agent-measured) | |
-| 4 | Remaining languages (Python, PHP, C, C++, C#), manifests, package graph | pending | | |
+| 3 | UI shell with Sigma canvas on the files view | done | 6947bb8 | sigma 4.1, graphology 0.26; ~60 fps on 2,000 nodes with a GPU (agent-measured) | |
+| 4 | Remaining languages (Python, PHP, C, C++, C#), manifests, package graph | done | (next log line) | all 8 languages ingest; package graph + Packages view; checked against ast, Roslyn, gcc -MM, go list (agent-run) | |
 | 5 | Call graph extraction/resolution for all languages; calls view | pending | | |
 | 6 | Built-in questions + Cypher console | pending | | |
 | 7 | Ask: natural language to Cypher (claude CLI default, Anthropic API alternative) | pending | | |
@@ -29,3 +29,11 @@ Status values: pending, coding, in review, fixing, done.
 - 2026-12-28: step 3 reviewed from screenshots and a rebuild. Three findings sent back and fixed: directory colouring left hubs in a grey "Other" group (aqaa 38% of files, now 9%; ranking now uses file share plus import share, `/stats` directories gained `importedBy`); labels overlapped (the scene now places labels itself with collision checks); double-click expand verified with real double-clicks (2,000 → 2,122 files on openpairing2).
   - Added API: `GET /api/repos/{id}/neighbors`, `GET /api/repos/{id}/stats`; `/graph?lang=` takes a comma-separated list.
   - Known weak spots: "(rest)" directory groups are broad; software rendering (no GPU) is choppy on the big graphs; no frontend unit tests; JS bundle is 762 kB.
+- 2026-12-28: step 3 committed (6947bb8); step 4 handed to Opus.
+- 2026-12-28: step 4 reviewed (rebuild, tests, Cypher audit, database spot-checks, screenshots); no blocking findings.
+  - Test runs: laststation, rook-n-roll (Python), plm_ai (C#, 1758 files / 12032 edges), portal64 (PHP, 2388 files), zlib, redis (C), leveldb, fmt (C++). Go/TS edge counts unchanged (aqaa 21492, openpairing2 16414).
+  - Package model (see `internal/packages/packages.go`): Go import path; Python dotted package; PHP first namespace in file; C# namespace of first type; JS/TS workspace name + directory, else directory; C/C++ directory. Stored `language` is the ecosystem (`javascript` covers JS+TS, `c` covers C+C++).
+  - C# file edges come from referenced type names (no file-level imports in C#): agent's Roslyn comparison on plm_ai shared 11904 of 11924 edges.
+  - Known gaps: PHP — same class name in several site dirs resolves to the nearest (marked ambiguous), 14% of portal64 imports unresolved (include paths not in the repo); C/C++ — Makefile `-I` flags and macro includes not read, some externals named after a header; C# — types reached only through members or `var` give no edge; Python — `importlib` ignored.
+  - Checked: plm_ai shows its submodule as modified; its reflog shows that commit was checked out on 2026-12-22, so it predates this work.
+  - For step 8: lists in the stats panel show full Go import paths while canvas labels strip the common prefix; repos ingested before step 4 (hono, GlowGrid, cobra, …) have no packages until re-ingested — add a re-analyse action.

@@ -36,28 +36,44 @@ type Total struct {
 }
 
 type Node struct {
-	// ID is "<kind>:<key>", for files "file:<path>". It is stable across ingests.
+	// ID is "<kind>:<key>": "file:<path>" or "package:<language>:<name>". It is
+	// stable across ingests.
 	ID       string `json:"id"`
 	Label    string `json:"label"`
-	Kind     string `json:"kind"`
-	Language string `json:"language"`
-	Path     string `json:"path"`
+	Kind     string `json:"kind"`     // file or package
+	Language string `json:"language"` // for packages the ecosystem, see lang.Ecosystem
+	Path     string `json:"path"`     // of a file; empty for packages, whose full name is Label
 	LOC      int    `json:"loc"`
 	// Degrees count all edges in the repo, not only those in this view.
 	InDegree  int `json:"inDegree"`
 	OutDegree int `json:"outDegree"`
+
+	Package string `json:"package,omitempty"` // of a file: the name of its internal package
+
+	// Only for packages.
+	External bool   `json:"external,omitempty"`
+	Builtin  bool   `json:"builtin,omitempty"` // standard library or platform; implies External
+	Version  string `json:"version,omitempty"` // as declared in manifests
+	Files    int    `json:"files,omitempty"`
 }
 
+// Edge is an import between files (Kind "imports") or a dependency between
+// packages (Kind "depends_on"); each uses its own fields.
 type Edge struct {
-	ID         string `json:"id"`
-	Source     string `json:"source"`
-	Target     string `json:"target"`
-	Kind       string `json:"kind"`
-	Count      int    `json:"count"`
-	Raw        string `json:"raw"`
-	Line       int    `json:"line"`
-	ImportKind string `json:"importKind"` // static, dynamic, require or reexport
-	TypeOnly   bool   `json:"typeOnly"`
+	ID     string `json:"id"`
+	Source string `json:"source"`
+	Target string `json:"target"`
+	Kind   string `json:"kind"`
+
+	Count      int    `json:"count,omitempty"`
+	Raw        string `json:"raw,omitempty"`
+	Line       int    `json:"line,omitempty"`
+	ImportKind string `json:"importKind,omitempty"` // a lang.ImportKind
+	TypeOnly   bool   `json:"typeOnly,omitempty"`
+	Ambiguous  bool   `json:"ambiguous,omitempty"` // Target is the most likely of several files
+
+	Weight int `json:"weight,omitempty"` // number of imports
+	Files  int `json:"files,omitempty"`  // distinct importing files
 }
 
 // FileFilter selects files. Empty fields match everything.
@@ -91,7 +107,7 @@ func (c *Client) ListRepos(ctx context.Context) ([]Repo, error) {
 	return repos, nil
 }
 
-const fileFilter = `(size($languages) = 0 OR f.language IN $languages) AND f.path STARTS WITH $prefix`
+const fileFilter = `(size($languages) = 0 OR n.language IN $languages) AND n.path STARTS WITH $prefix`
 
 // FileGraph returns the file dependency graph. If more files match than the
 // limit allows, those with the highest degree are kept.
@@ -105,9 +121,9 @@ func (c *Client) FileGraph(ctx context.Context, repo string, filter FileFilter) 
 	totals, err := c.read(ctx, `
 		MATCH (r:Repo {id: $repo})
 		RETURN
-			COUNT { MATCH (f:File {repo: $repo}) WHERE `+fileFilter+` } AS nodes,
+			COUNT { MATCH (n:File {repo: $repo}) WHERE `+fileFilter+` } AS nodes,
 			COUNT {
-				MATCH (f:File {repo: $repo})-[:IMPORTS]->(g:File)
+				MATCH (n:File {repo: $repo})-[:IMPORTS]->(g:File)
 				WHERE `+fileFilter+` AND (size($languages) = 0 OR g.language IN $languages) AND g.path STARTS WITH $prefix
 			} AS edges`, params)
 	if err != nil {
@@ -118,23 +134,38 @@ func (c *Client) FileGraph(ctx context.Context, repo string, filter FileFilter) 
 	}
 	g := &Graph{Total: Total{Nodes: int(get[int64](totals[0], "nodes")), Edges: int(get[int64](totals[0], "edges"))}}
 
-	if g.Nodes, err = c.fileNodes(ctx, "WHERE "+fileFilter, params); err != nil {
+	if g.Nodes, err = fileKind.nodes(ctx, c, fileFilter, params); err != nil {
 		return nil, err
 	}
 	g.Truncated = len(g.Nodes) < g.Total.Nodes
-	g.Edges, err = c.importsAmong(ctx, repo, g.Nodes)
+	g.Edges, err = fileKind.edges(ctx, c, repo, g.Nodes)
 	return g, err
 }
 
-// fileNodes returns the files f selected by a WHERE clause, those with the
-// highest degree first. params must include repo and limit.
-func (c *Client) fileNodes(ctx context.Context, where string, params map[string]any) ([]Node, error) {
+// nodeKind is what the graph queries need to know about a kind of node. In all
+// Cypher fragments n is the node.
+type nodeKind struct {
+	label, edge string
+	key         string // expression for the part of the node id after "<kind>:"
+	// nodes returns the nodes that satisfy a condition, those with the highest
+	// degree first. params must include repo and limit.
+	nodes func(ctx context.Context, c *Client, where string, params map[string]any) ([]Node, error)
+	// edges returns the edges among nodes.
+	edges func(ctx context.Context, c *Client, repo string, nodes []Node) ([]Edge, error)
+}
+
+var (
+	fileKind    = nodeKind{"File", "IMPORTS", "n.path", fileNodes, importsAmong}
+	packageKind = nodeKind{"Package", "DEPENDS_ON", "n.language + ':' + n.name", packageNodes, dependenciesAmong}
+)
+
+func fileNodes(ctx context.Context, c *Client, where string, params map[string]any) ([]Node, error) {
 	records, err := c.read(ctx, `
-		MATCH (f:File {repo: $repo}) `+where+`
-		WITH f, COUNT { (f)<-[:IMPORTS]-() } AS inDegree, COUNT { (f)-[:IMPORTS]->() } AS outDegree
-		ORDER BY inDegree + outDegree DESC, f.path
+		MATCH (n:File {repo: $repo}) WHERE `+where+`
+		WITH n, COUNT { (n)<-[:IMPORTS]-() } AS inDegree, COUNT { (n)-[:IMPORTS]->() } AS outDegree
+		ORDER BY inDegree + outDegree DESC, n.path
 		LIMIT $limit
-		RETURN f.path AS path, f.language AS language, f.loc AS loc, inDegree, outDegree`, params)
+		RETURN n.path AS path, n.language AS language, n.loc AS loc, n.package AS package, inDegree, outDegree`, params)
 	if err != nil {
 		return nil, fmt.Errorf("read files: %w", err)
 	}
@@ -145,13 +176,13 @@ func (c *Client) fileNodes(ctx context.Context, where string, params map[string]
 			ID: fileNodeID(path), Label: pathpkg.Base(path), Kind: kindFile,
 			Language: get[string](rec, "language"), Path: path, LOC: int(get[int64](rec, "loc")),
 			InDegree: int(get[int64](rec, "inDegree")), OutDegree: int(get[int64](rec, "outDegree")),
+			Package: get[string](rec, "package"),
 		})
 	}
 	return nodes, nil
 }
 
-// importsAmong returns the imports between the given files.
-func (c *Client) importsAmong(ctx context.Context, repo string, nodes []Node) ([]Edge, error) {
+func importsAmong(ctx context.Context, c *Client, repo string, nodes []Node) ([]Edge, error) {
 	paths := make([]string, len(nodes))
 	for i, n := range nodes {
 		paths[i] = n.Path
@@ -160,7 +191,7 @@ func (c *Client) importsAmong(ctx context.Context, repo string, nodes []Node) ([
 		MATCH (a:File {repo: $repo})-[e:IMPORTS]->(b:File)
 		WHERE a.path IN $paths AND b.path IN $paths
 		RETURN a.path AS source, b.path AS target, e.raw AS raw, e.line AS line,
-		       e.kind AS kind, e.count AS count, e.typeOnly AS typeOnly
+		       e.kind AS kind, e.count AS count, e.typeOnly AS typeOnly, e.ambiguous AS ambiguous
 		ORDER BY source, target`, map[string]any{"repo": repo, "paths": paths})
 	if err != nil {
 		return nil, fmt.Errorf("read imports: %w", err)
@@ -172,6 +203,7 @@ func (c *Client) importsAmong(ctx context.Context, repo string, nodes []Node) ([
 			ID: "imports:" + source + "->" + target, Source: source, Target: target, Kind: "imports",
 			Count: int(get[int64](rec, "count")), Raw: get[string](rec, "raw"), Line: int(get[int64](rec, "line")),
 			ImportKind: get[string](rec, "kind"), TypeOnly: get[bool](rec, "typeOnly"),
+			Ambiguous: get[bool](rec, "ambiguous"),
 		})
 	}
 	return edges, nil
@@ -180,33 +212,42 @@ func (c *Client) importsAmong(ctx context.Context, repo string, nodes []Node) ([
 type Direction string
 
 const (
-	In   Direction = "in"  // files that import the start node
-	Out  Direction = "out" // files the start node imports
+	In   Direction = "in"  // nodes that depend on the start node
+	Out  Direction = "out" // nodes the start node depends on
 	Both Direction = "both"
 )
 
-// Neighborhood selects the files within some distance of a start file.
+// Neighborhood selects the nodes within some distance of a start node, all of
+// the same kind.
 type Neighborhood struct {
-	Path      string
+	Node      string // id
 	Depth     int
 	Direction Direction
 	Limit     int // maximum number of nodes, including the start node
 }
 
-// Neighbors returns the start file, the files at most Depth imports away from
-// it and all imports among them. If the limit is exceeded, nearer files are
-// kept over farther ones and then those with the highest degree. Total.Nodes
-// counts all files in the neighborhood; Total.Edges those of the returned part.
-func (c *Client) Neighbors(ctx context.Context, repo string, n Neighborhood) (*Graph, error) {
-	pattern := map[Direction]string{
-		In: `(f)<-[:IMPORTS]-(g:File)`, Out: `(f)-[:IMPORTS]->(g:File)`, Both: `(f)-[:IMPORTS]-(g:File)`,
-	}[n.Direction]
-	if pattern == "" {
-		return nil, fmt.Errorf("unknown direction %q", n.Direction)
+// Neighbors returns the start node, the nodes at most Depth edges away from it
+// and all edges among them. If the limit is exceeded, nearer nodes are kept over
+// farther ones and then those with the highest degree. Total.Nodes counts all
+// nodes in the neighborhood; Total.Edges those of the returned part.
+func (c *Client) Neighbors(ctx context.Context, repo string, h Neighborhood) (*Graph, error) {
+	kind, start, ok := parseNodeID(h.Node)
+	if !ok {
+		return nil, ErrNodeNotFound
+	}
+	left, right := "-", "-"
+	switch h.Direction {
+	case In:
+		left = "<-"
+	case Out:
+		right = "->"
+	case Both:
+	default:
+		return nil, fmt.Errorf("unknown direction %q", h.Direction)
 	}
 	g := &Graph{}
 	var err error
-	g.Nodes, err = c.fileNodes(ctx, `WHERE f.path = $path`, map[string]any{"repo": repo, "path": n.Path, "limit": 1})
+	g.Nodes, err = kind.nodes(ctx, c, kind.key+` = $key`, map[string]any{"repo": repo, "key": start, "limit": 1})
 	if err != nil {
 		return nil, err
 	}
@@ -214,35 +255,35 @@ func (c *Client) Neighbors(ctx context.Context, repo string, n Neighborhood) (*G
 		return nil, ErrNodeNotFound
 	}
 	// Level by level, as the number of paths explodes in dense graphs.
-	seen := map[string]bool{n.Path: true}
-	level := []string{n.Path}
-	for range n.Depth {
+	seen := map[string]bool{start: true}
+	level := []string{start}
+	for range h.Depth {
 		records, err := c.read(ctx, `
-			UNWIND $level AS path
-			MATCH (f:File {repo: $repo, path: path}) MATCH `+pattern+`
-			RETURN DISTINCT g.path AS path`, map[string]any{"repo": repo, "level": level})
+			MATCH (from:`+kind.label+` {repo: $repo})`+left+`[:`+kind.edge+`]`+right+`(n:`+kind.label+`)
+			WHERE `+strings.ReplaceAll(kind.key, "n.", "from.")+` IN $level
+			RETURN DISTINCT `+kind.key+` AS key`, map[string]any{"repo": repo, "level": level})
 		if err != nil {
 			return nil, fmt.Errorf("read neighbors: %w", err)
 		}
 		level = []string{}
 		for _, rec := range records {
-			if path := get[string](rec, "path"); !seen[path] {
-				seen[path] = true
-				level = append(level, path)
+			if key := get[string](rec, "key"); !seen[key] {
+				seen[key] = true
+				level = append(level, key)
 			}
 		}
 		if len(level) == 0 {
 			break
 		}
-		if room := n.Limit - len(g.Nodes); room > 0 {
-			nodes, err := c.fileNodes(ctx, `WHERE f.path IN $paths`, map[string]any{"repo": repo, "paths": level, "limit": room})
+		if room := h.Limit - len(g.Nodes); room > 0 {
+			nodes, err := kind.nodes(ctx, c, kind.key+` IN $keys`, map[string]any{"repo": repo, "keys": level, "limit": room})
 			if err != nil {
 				return nil, err
 			}
 			g.Nodes = append(g.Nodes, nodes...)
 		}
 	}
-	if g.Edges, err = c.importsAmong(ctx, repo, g.Nodes); err != nil {
+	if g.Edges, err = kind.edges(ctx, c, repo, g.Nodes); err != nil {
 		return nil, err
 	}
 	g.Total = Total{Nodes: len(seen), Edges: len(g.Edges)}
@@ -259,6 +300,9 @@ type Stats struct {
 	// Directories lists every directory that holds source files, directly or
 	// below, ordered by path. The root is not included.
 	Directories []DirectoryStats `json:"directories"`
+	Packages    PackageStats     `json:"packages"`
+	// Dependencies lists what the manifests of the repo declare, by name.
+	Dependencies []DeclaredDependency `json:"dependencies"`
 }
 
 type LanguageStats struct {
@@ -329,17 +373,36 @@ func (c *Client) RepoStats(ctx context.Context, repo string) (*Stats, error) {
 	for _, dir := range slices.Sorted(maps.Keys(directories)) {
 		s.Directories = append(s.Directories, *directories[dir])
 	}
+	if err := c.packageStats(ctx, repo, s); err != nil {
+		return nil, err
+	}
 	return s, nil
 }
 
-const kindFile = "file"
+const (
+	kindFile    = "file"
+	kindPackage = "package"
+)
 
 func fileNodeID(path string) string { return kindFile + ":" + path }
 
-// FilePath returns the path of a file node id. ok is false for other kinds.
-func FilePath(nodeID string) (path string, ok bool) {
-	path, ok = strings.CutPrefix(nodeID, kindFile+":")
-	return path, ok && path != ""
+// parseNodeID splits a node id into its kind and key.
+func parseNodeID(id string) (kind nodeKind, key string, ok bool) {
+	name, key, _ := strings.Cut(id, ":")
+	switch name {
+	case kindFile:
+		return fileKind, key, key != ""
+	case kindPackage:
+		language, pkg, _ := strings.Cut(key, ":")
+		return packageKind, key, language != "" && pkg != ""
+	}
+	return nodeKind{}, "", false
+}
+
+// ValidNodeID reports whether id has the form of a node id.
+func ValidNodeID(id string) bool {
+	_, _, ok := parseNodeID(id)
+	return ok
 }
 
 func (c *Client) read(ctx context.Context, query string, params map[string]any) ([]*neo4j.Record, error) {

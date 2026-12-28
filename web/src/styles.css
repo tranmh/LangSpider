@@ -303,6 +303,20 @@ input[type="range"] {
   width: 9px;
   height: 9px;
   border-radius: 50%;
+  background: currentColor;
+}
+
+.swatch-ring,
+.swatch-diamond {
+  border: 2px solid currentColor;
+  background: none;
+}
+
+.swatch-diamond {
+  width: 8px;
+  height: 8px;
+  border-radius: 1px;
+  transform: rotate(45deg);
 }
 
 .path {
@@ -654,6 +668,7 @@ kbd {
   gap: 6px;
   padding: 6px 6px 0;
   color: var(--ink-3);
+  white-space: nowrap;
 }
 
 .key-line {
@@ -663,6 +678,14 @@ kbd {
 
 .key-line:not(:first-child) {
   margin-left: 10px;
+}
+
+.key-thick {
+  border-top-width: 4px;
+}
+
+.legend p .swatch:not(:first-child) {
+  margin-left: 6px;
 }
 
 .key-dashed {
@@ -916,12 +939,6 @@ kbd {
   color: var(--ink-2);
 }
 
-.edges .ranking button {
-  display: flex;
-  justify-content: space-between;
-  gap: 12px;
-}
-
 .bars li {
   display: grid;
   grid-template-columns: 1fr auto;
@@ -1115,4 +1132,61 @@ progress::-moz-progress-bar {
   .spinner {
     animation-duration: 3s;
   }
+}
+
+.row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.row-end {
+  flex: none;
+  max-width: 45%;
+  margin-left: auto;
+  overflow: hidden;
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.badge {
+  flex: none;
+  padding: 0 6px;
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  color: var(--ink-2);
+  font-size: 11px;
+}
+
+.disclosure {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--ink-3);
+  font-size: 12px;
+}
+
+.edges li button.disclosure {
+  display: flex;
+  width: auto;
+  margin: -3px 0 0 10px;
+  padding: 0 6px 2px;
+}
+
+.disclosure[aria-expanded="true"] svg {
+  transform: rotate(90deg);
+}
+
+.nested {
+  padding-left: 14px;
+}
+
+.details-note {
+  font-size: 12px;
+}
+
+.details-package {
+  overflow-wrap: anywhere;
 }

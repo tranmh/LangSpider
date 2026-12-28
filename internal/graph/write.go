@@ -24,6 +24,44 @@ type File struct {
 	Path     string
 	Language string
 	LOC      int
+	Package  PackageKey // the internal package that contains the file; may be empty
+}
+
+// PackageKey identifies a package within a repo.
+type PackageKey struct {
+	Language string // see lang.Ecosystem
+	Name     string
+}
+
+// Package is a package of the repo (internal) or one that it uses (external).
+type Package struct {
+	PackageKey
+	External bool
+	Builtin  bool
+	Version  string
+	Files    int
+	LOC      int
+}
+
+// PackageUse is a USES relationship from a file to an external package.
+type PackageUse struct {
+	Path    string
+	Package PackageKey
+	Count   int // number of imports
+}
+
+// PackageDependency is a DEPENDS_ON relationship.
+type PackageDependency struct {
+	From, To PackageKey
+	Weight   int // number of imports
+	Files    int // distinct importing files
+}
+
+// PackageDeclaration is a DECLARES relationship, unique per package, manifest
+// and scope.
+type PackageDeclaration struct {
+	Package                  PackageKey
+	Version, Scope, Manifest string
 }
 
 // FileImport is an IMPORTS relationship, unique per Source and Target path.
@@ -34,13 +72,23 @@ type FileImport struct {
 	Kind           string
 	Count          int
 	TypeOnly       bool
+	Ambiguous      bool // several files fit, and Target is the most likely one
 }
 
 // Snapshot is the complete graph of one repo.
 type Snapshot struct {
-	Repo    Repo
-	Files   []File
-	Imports []FileImport
+	Repo         Repo
+	Files        []File
+	Imports      []FileImport
+	Packages     []Package
+	Uses         []PackageUse
+	Dependencies []PackageDependency
+	Declarations []PackageDeclaration
+}
+
+// Rows returns the number of rows that ReplaceRepo reports as progress.
+func (s *Snapshot) Rows() int {
+	return len(s.Files) + len(s.Imports) + len(s.Packages) + len(s.Uses) + len(s.Dependencies) + len(s.Declarations)
 }
 
 const (
@@ -60,35 +108,78 @@ func (c *Client) ReplaceRepo(ctx context.Context, s Snapshot, progress func(done
 		return fmt.Errorf("write repo: %w", err)
 	}
 
-	files := make([]map[string]any, len(s.Files))
-	for i, f := range s.Files {
-		files[i] = map[string]any{"path": f.Path, "language": f.Language, "loc": f.LOC}
-	}
-	imports := make([]map[string]any, len(s.Imports))
-	for i, e := range s.Imports {
-		imports[i] = map[string]any{"source": e.Source, "target": e.Target, "props": map[string]any{
-			"raw": e.Raw, "line": e.Line, "kind": e.Kind, "count": e.Count, "typeOnly": e.TypeOnly,
+	type row = map[string]any
+	packages := rowsOf(s.Packages, func(p Package) row {
+		kind := "internal"
+		if p.External {
+			kind = "external"
+		}
+		return row{"name": p.Name, "language": p.Language, "props": row{
+			"kind": kind, "builtin": p.Builtin, "version": p.Version, "files": p.Files, "loc": p.LOC,
 		}}
-	}
+	})
+	files := rowsOf(s.Files, func(f File) row {
+		return row{"path": f.Path, "language": f.Language, "loc": f.LOC, "package": f.Package.Name, "packageLanguage": f.Package.Language}
+	})
+	imports := rowsOf(s.Imports, func(e FileImport) row {
+		return row{"source": e.Source, "target": e.Target, "props": row{
+			"raw": e.Raw, "line": e.Line, "kind": e.Kind, "count": e.Count, "typeOnly": e.TypeOnly, "ambiguous": e.Ambiguous,
+		}}
+	})
+	uses := rowsOf(s.Uses, func(u PackageUse) row {
+		return row{"path": u.Path, "name": u.Package.Name, "language": u.Package.Language, "count": u.Count}
+	})
+	dependencies := rowsOf(s.Dependencies, func(d PackageDependency) row {
+		return row{"from": d.From.Name, "fromLanguage": d.From.Language, "to": d.To.Name, "toLanguage": d.To.Language,
+			"props": row{"weight": d.Weight, "files": d.Files}}
+	})
+	declarations := rowsOf(s.Declarations, func(d PackageDeclaration) row {
+		return row{"name": d.Package.Name, "language": d.Package.Language, "version": d.Version, "scope": d.Scope, "manifest": d.Manifest}
+	})
 
-	done, total := 0, len(files)+len(imports)
+	done, total := 0, s.Rows()
 	// MERGE rather than CREATE: the driver may retry a transaction that did commit.
 	for _, step := range []struct {
 		name, query string
-		rows        []map[string]any
+		rows        []row
 	}{
+		{"packages", `
+			UNWIND $rows AS row
+			MERGE (p:Package {repo: $repo, name: row.name, language: row.language})
+			SET p += row.props`, packages},
 		{"files", `
 			MATCH (r:Repo {id: $repo})
 			UNWIND $rows AS row
 			MERGE (f:File {repo: $repo, path: row.path})
-			SET f.language = row.language, f.loc = row.loc
-			MERGE (r)-[:CONTAINS]->(f)`, files},
+			SET f.language = row.language, f.loc = row.loc, f.package = row.package
+			MERGE (r)-[:CONTAINS]->(f)
+			WITH f, row
+			MATCH (p:Package {repo: $repo, name: row.package, language: row.packageLanguage})
+			MERGE (p)-[:CONTAINS]->(f)`, files},
 		{"imports", `
 			UNWIND $rows AS row
 			MATCH (a:File {repo: $repo, path: row.source})
 			MATCH (b:File {repo: $repo, path: row.target})
 			MERGE (a)-[e:IMPORTS]->(b)
 			SET e = row.props`, imports},
+		{"package uses", `
+			UNWIND $rows AS row
+			MATCH (f:File {repo: $repo, path: row.path})
+			MATCH (p:Package {repo: $repo, name: row.name, language: row.language})
+			MERGE (f)-[u:USES]->(p)
+			SET u.count = row.count`, uses},
+		{"package dependencies", `
+			UNWIND $rows AS row
+			MATCH (a:Package {repo: $repo, name: row.from, language: row.fromLanguage})
+			MATCH (b:Package {repo: $repo, name: row.to, language: row.toLanguage})
+			MERGE (a)-[d:DEPENDS_ON]->(b)
+			SET d = row.props`, dependencies},
+		{"declared dependencies", `
+			MATCH (r:Repo {id: $repo})
+			UNWIND $rows AS row
+			MATCH (p:Package {repo: $repo, name: row.name, language: row.language})
+			MERGE (r)-[d:DECLARES {manifest: row.manifest, scope: row.scope}]->(p)
+			SET d.version = row.version`, declarations},
 	} {
 		for start := 0; start < len(step.rows); start += writeBatch {
 			batch := step.rows[start:min(start+writeBatch, len(step.rows))]
@@ -107,6 +198,14 @@ func (c *Client) ReplaceRepo(ctx context.Context, s Snapshot, progress func(done
 		return fmt.Errorf("finish repo: %w", err)
 	}
 	return nil
+}
+
+func rowsOf[T any](items []T, row func(T) map[string]any) []map[string]any {
+	rows := make([]map[string]any, len(items))
+	for i, item := range items {
+		rows[i] = row(item)
+	}
+	return rows
 }
 
 // DeleteRepo removes a repo and everything that belongs to it, in batches. It

@@ -65,9 +65,14 @@ func printSummary(w io.Writer, src repo.Source, s *ingest.Summary) {
 	}
 	fmt.Fprintln(w)
 	fmt.Fprintf(w, "import edges  %d\n", s.ImportEdges)
-	fmt.Fprintf(w, "imports       %d: %d internal, %d external (%d packages), %d assets, %d unresolved\n",
-		s.Imports, s.InternalImports, s.ExternalImports, s.ExternalPackages, s.AssetImports, s.Unresolved)
+	fmt.Fprintf(w, "imports       %d: %d internal, %d external, %d assets, %d unresolved\n",
+		s.Imports, s.InternalImports, s.ExternalImports, s.AssetImports, s.Unresolved)
 	printSamples(w, s.UnresolvedSamples, s.Unresolved)
+	if s.References > 0 {
+		fmt.Fprintf(w, "type uses     %d\n", s.References)
+	}
+	fmt.Fprintf(w, "packages      %d internal, %d external, %d dependencies, %d manifests\n",
+		s.Packages, s.ExternalPackages, s.PackageEdges, s.Manifests)
 	fmt.Fprintf(w, "parse errors  %d\n", s.ParseErrors)
 	printSamples(w, s.ParseErrorSamples, s.ParseErrors)
 	fmt.Fprintf(w, "duration      %.1fs\n", float64(s.DurationMS)/1000)

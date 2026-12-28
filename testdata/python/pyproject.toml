@@ -1,0 +1,12 @@
+[project]
+name = "acme-app"
+dependencies = ["requests>=2,<3", "PyYAML", "unused-lib==1.0; python_version > '3.8'"]
+
+[project.optional-dependencies]
+images = ["opencv-python-headless>=4"]
+
+[dependency-groups]
+dev = ["pytest"]
+
+[tool.pytest.ini_options]
+pythonpath = ["tools/lib"]

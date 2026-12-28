@@ -8,20 +8,25 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	"langspider/internal/graph"
 	"langspider/internal/ingest"
+	"langspider/internal/lang"
 )
 
 // GraphReader answers queries on ingested repos. *graph.Client implements it.
 type GraphReader interface {
 	ListRepos(ctx context.Context) ([]graph.Repo, error)
 	FileGraph(ctx context.Context, repo string, filter graph.FileFilter) (*graph.Graph, error)
+	PackageGraph(ctx context.Context, repo string, filter graph.PackageFilter) (*graph.Graph, error)
 	Neighbors(ctx context.Context, repo string, n graph.Neighborhood) (*graph.Graph, error)
 	RepoStats(ctx context.Context, repo string) (*graph.Stats, error)
+	NodeDetails(ctx context.Context, repo, node string) (*graph.Details, error)
 }
 
 // Ingester manages ingests. *ingest.Manager implements it.
@@ -153,10 +158,6 @@ func waitForChange(ctx context.Context, w http.ResponseWriter, rc *http.Response
 func handleGraph(db GraphReader) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
-		if view := q.Get("view"); view != "" && view != "files" {
-			writeError(w, http.StatusBadRequest, "unknown view: only files is supported")
-			return
-		}
 		limit, ok := parseLimit(w, q.Get("limit"))
 		if !ok {
 			return
@@ -165,19 +166,66 @@ func handleGraph(db GraphReader) http.HandlerFunc {
 		if s := q.Get("lang"); s != "" {
 			languages = strings.Split(s, ",")
 		}
-		g, err := db.FileGraph(r.Context(), r.PathValue("id"), graph.FileFilter{
-			Languages: languages, PathPrefix: q.Get("pathPrefix"), Limit: limit,
-		})
-		writeResult(w, r, g, err)
+		switch q.Get("view") {
+		case "", "files":
+			g, err := db.FileGraph(r.Context(), r.PathValue("id"), graph.FileFilter{
+				Languages: languages, PathPrefix: q.Get("pathPrefix"), Limit: limit,
+			})
+			writeResult(w, r, g, err)
+		case "packages":
+			filter := graph.PackageFilter{External: true, Limit: limit}
+			if !parseBool(w, q, "external", &filter.External) || !parseBool(w, q, "builtin", &filter.Builtin) {
+				return
+			}
+			// Packages know only ecosystems, but lang=typescript should work as well.
+			for _, l := range languages {
+				if e := lang.Ecosystem(l); !slices.Contains(filter.Languages, e) {
+					filter.Languages = append(filter.Languages, e)
+				}
+			}
+			g, err := db.PackageGraph(r.Context(), r.PathValue("id"), filter)
+			writeResult(w, r, g, err)
+		default:
+			writeError(w, http.StatusBadRequest, "unknown view: must be files or packages")
+		}
+	}
+}
+
+// parseBool sets v if the query has the parameter. It answers the request
+// itself and returns false if the value is invalid.
+func parseBool(w http.ResponseWriter, q url.Values, name string, v *bool) bool {
+	s := q.Get(name)
+	if s == "" {
+		return true
+	}
+	if s != "true" && s != "false" {
+		writeError(w, http.StatusBadRequest, name+" must be true or false")
+		return false
+	}
+	*v = s == "true"
+	return true
+}
+
+const badNodeID = "node must be the id of a file or package: file:<path> or package:<language>:<name>"
+
+func handleDetails(db GraphReader) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		node := r.URL.Query().Get("node")
+		if !graph.ValidNodeID(node) {
+			writeError(w, http.StatusBadRequest, badNodeID)
+			return
+		}
+		d, err := db.NodeDetails(r.Context(), r.PathValue("id"), node)
+		writeResult(w, r, d, err)
 	}
 }
 
 func handleNeighbors(db GraphReader) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
-		path, ok := graph.FilePath(q.Get("node"))
-		if !ok {
-			writeError(w, http.StatusBadRequest, "node must be the id of a file: file:<path>")
+		node := q.Get("node")
+		if !graph.ValidNodeID(node) {
+			writeError(w, http.StatusBadRequest, badNodeID)
 			return
 		}
 		depth := 1
@@ -198,7 +246,7 @@ func handleNeighbors(db GraphReader) http.HandlerFunc {
 			return
 		}
 		g, err := db.Neighbors(r.Context(), r.PathValue("id"), graph.Neighborhood{
-			Path: path, Depth: depth, Direction: direction, Limit: limit,
+			Node: node, Depth: depth, Direction: direction, Limit: limit,
 		})
 		writeResult(w, r, g, err)
 	}

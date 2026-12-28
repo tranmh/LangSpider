@@ -235,15 +235,9 @@ func (r *jsResolver) probe(p string, tsFirst bool) Target {
 }
 
 // nodeBuiltins lists the Node modules importable without the node: prefix.
-var nodeBuiltins = func() map[string]bool {
-	m := map[string]bool{}
-	for _, name := range strings.Fields(`
-		assert async_hooks buffer child_process cluster console constants crypto
-		dgram diagnostics_channel dns domain events fs http http2 https inspector
-		module net os path perf_hooks process punycode querystring readline repl
-		stream string_decoder sys timers tls trace_events tty url util v8 vm wasi
-		worker_threads zlib`) {
-		m[name] = true
-	}
-	return m
-}()
+var nodeBuiltins = words(`
+	assert async_hooks buffer child_process cluster console constants crypto
+	dgram diagnostics_channel dns domain events fs http http2 https inspector
+	module net os path perf_hooks process punycode querystring readline repl
+	stream string_decoder sys timers tls trace_events tty url util v8 vm wasi
+	worker_threads zlib`)

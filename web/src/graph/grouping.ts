@@ -1,15 +1,22 @@
 import type { DirectoryStats, GraphNode, Stats } from "../api";
-import { languageName } from "../format";
+import { ecosystemName, languageName } from "../format";
 import type { ColorBy } from "../viewState";
 import type { LoadedGraph } from "./model";
+import { PackageNames, segments } from "./names";
 
 export type Group = {
   key: string;
   label: string;
   /** Index into the categorical palette, or null for the neutral "other" colour. */
   slot: number | null;
+  mark?: Mark;
   count: number; // nodes on the canvas
 };
+
+/** The shape of a node says what it is, so that its colour is free for the group. */
+export type Mark = "disc" | "ring" | "diamond";
+
+export const markOf = (n: GraphNode): Mark => (n.builtin ? "diamond" : n.external ? "ring" : "disc");
 
 export type Grouping = {
   groups: Group[]; // in legend order, only those on the canvas
@@ -34,11 +41,18 @@ export const languageSlots: Record<string, number> = {
   php: 7,
 };
 
-type Scheme = { groups: { key: string; label: string; slot: number | null }[]; groupOf: Grouping["groupOf"] };
+type Scheme = { groups: Omit<Group, "count">[]; groupOf: Grouping["groupOf"] };
 
 export function computeGrouping(colorBy: ColorBy, graph: LoadedGraph, stats: Stats, folder: string): Grouping {
+  const packages = graph.kind === "packages";
   const scheme =
-    colorBy === "language" ? byLanguage(stats) : colorBy === "directory" ? byDirectory(stats, folder) : byCommunity(graph);
+    colorBy === "language"
+      ? byLanguage(stats, packages)
+      : colorBy === "community"
+        ? byCommunity(graph)
+        : packages
+          ? byNamespace(graph)
+          : byFolder(stats, folder);
   const known = new Map(scheme.groups.map((g) => [g.key, g]));
   const groupOf = (n: GraphNode) => {
     const key = scheme.groupOf(n);
@@ -55,12 +69,54 @@ export function computeGrouping(colorBy: ColorBy, graph: LoadedGraph, stats: Sta
   };
 }
 
-function byLanguage(stats: Stats): Scheme {
+function byLanguage(stats: Stats, packages: boolean): Scheme {
+  const [languages, name] = packages ? [stats.packages.languages, ecosystemName] : [stats.languages, languageName];
   return {
-    groups: stats.languages
+    groups: languages
       .filter((l) => l.name in languageSlots)
-      .map((l) => ({ key: l.name, label: languageName(l.name), slot: languageSlots[l.name] })),
+      .map((l) => ({ key: l.name, label: name(l.name), slot: languageSlots[l.name] })),
     groupOf: (n) => n.language,
+  };
+}
+
+function byFolder(stats: Stats, folder: string): Scheme {
+  const top = stats.directories.find((d) => d.path + "/" === folder) ?? {
+    path: "",
+    files: stats.files,
+    importedBy: stats.importEdges,
+  };
+  return byDirectory(stats.directories, top, (n) => parentOf(n.path), (path) => path + "/");
+}
+
+/** Like directories, but by the parts of package names and counting packages. */
+function byNamespace(graph: LoadedGraph): Scheme {
+  const names = new PackageNames(graph.nodes.values());
+  const directories = new Map<string, DirectoryStats>();
+  const labels = new Map<string, string>();
+  const top = { path: "", files: 0, importedBy: 0 };
+  const pathOf = (n: GraphNode) => {
+    const label = names.relative(n);
+    return label && segments({ ...n, label }).join("/");
+  };
+  for (const n of graph.nodes.values()) {
+    if (n.external) continue;
+    top.files++;
+    top.importedBy += n.inDegree;
+    for (let path = pathOf(n); path; path = parentOf(path)) {
+      const d = directories.get(path) ?? { path, files: 0, importedBy: 0 };
+      directories.set(path, { path, files: d.files + 1, importedBy: d.importedBy + n.inDegree });
+      // Separators are one character each, so both have the same length.
+      labels.set(path, names.relative(n).slice(0, path.length));
+    }
+  }
+  const scheme = byDirectory([...directories.values()], top, pathOf, (path) => labels.get(path)!);
+  return {
+    groups: [
+      ...scheme.groups,
+      { key: "external", label: "External packages", slot: null, mark: "ring" },
+      { key: "builtin", label: "Standard library", slot: null, mark: "diamond" },
+    ],
+    groupOf: (n) => (n.builtin ? "builtin" : n.external ? "external" : scheme.groupOf(n)),
   };
 }
 
@@ -71,16 +127,16 @@ function byLanguage(stats: Stats): Scheme {
  * directories are divided by choosing some of their subdirectories as well.
  * Other filters do not matter, so they do not change the colours.
  */
-function byDirectory(stats: Stats, folder: string): Scheme {
-  const top = stats.directories.find((d) => d.path + "/" === folder) ?? {
-    path: "",
-    files: stats.files,
-    importedBy: stats.importEdges,
-  };
+function byDirectory(
+  directories: DirectoryStats[],
+  top: DirectoryStats,
+  directoryOf: (n: GraphNode) => string,
+  labelOf: (path: string) => string,
+): Scheme {
   const inside = (path: string, dir: string) => dir === "" || path.startsWith(dir + "/");
   const weight = (d: DirectoryStats) => d.files / Math.max(1, top.files) + d.importedBy / Math.max(1, top.importedBy);
   // Parents first: of a chain of single subdirectories the shortest path wins.
-  const candidates = stats.directories
+  const candidates = directories
     .filter((d) => inside(d.path, top.path))
     .sort((a, b) => a.path.length - b.path.length || a.path.localeCompare(b.path));
 
@@ -120,11 +176,11 @@ function byDirectory(stats: Stats, folder: string): Scheme {
   return {
     groups: chosen.slice(0, SLOTS).map(([path], i) => ({
       key: "/" + path,
-      label: (path ? path + "/" : "(root)") + (divided(path) ? " (rest)" : ""),
+      label: (path ? labelOf(path) : "(root)") + (divided(path) ? " (rest)" : ""),
       slot: i,
     })),
     groupOf: (n) => {
-      const dir = parentOf(n.path);
+      const dir = directoryOf(n);
       if (dir === top.path) return "/" + dir;
       const group = rest.has(dir) ? dir : chosenAbove(dir);
       return group === undefined ? OTHER : "/" + group;
@@ -138,6 +194,8 @@ function parentOf(path: string) {
 
 /** The largest Louvain communities, named after their most connected file. */
 function byCommunity(graph: LoadedGraph): Scheme {
+  const names = new PackageNames(graph.nodes.values());
+  const nameOf = (n: GraphNode) => (n.kind === "package" ? names.label(n) : n.path.split("/").slice(-2).join("/"));
   const hubs = new Map<number, GraphNode>();
   for (const n of graph.nodes.values()) {
     const c = graph.communities.get(n.id);
@@ -148,7 +206,7 @@ function byCommunity(graph: LoadedGraph): Scheme {
   return {
     groups: [...hubs]
       .sort((a, b) => a[0] - b[0])
-      .map(([c, hub]) => ({ key: String(c), label: "around " + hub.path.split("/").slice(-2).join("/"), slot: c })),
+      .map(([c, hub]) => ({ key: String(c), label: "around " + nameOf(hub), slot: c })),
     groupOf: (n) => String(graph.communities.get(n.id) ?? OTHER),
   };
 }

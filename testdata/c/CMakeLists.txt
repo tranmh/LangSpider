@@ -1,0 +1,6 @@
+project(calc)
+# include_directories(commented/out)
+find_package(ZLIB 1.2 REQUIRED)
+find_package(Unused)
+include_directories(${CMAKE_CURRENT_SOURCE_DIR}/generated/headers)
+target_include_directories(calc PRIVATE "third party" $<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/cfg>)

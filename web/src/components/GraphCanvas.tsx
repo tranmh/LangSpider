@@ -1,11 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { count, languageName, plural } from "../format";
+import { count, plural } from "../format";
 import type { Grouping } from "../graph/grouping";
 import type { LoadedGraph } from "../graph/model";
 import { Scene, type Hover } from "../graph/scene";
 import { readGraphColors, type Theme } from "../theme";
 import type { SizeBy } from "../viewState";
+import { fullName } from "../graph/names";
 import { Icon } from "./Icon";
+import { languageLabel } from "./Swatch";
 
 type Props = {
   graph: LoadedGraph;
@@ -59,7 +61,11 @@ export function GraphCanvas(props: Props) {
         className="canvas-stage"
         ref={container}
         role="img"
-        aria-label={`Dependency graph of ${plural(graph.nodes.size, "file")} and ${plural(graph.edges.size, "import")}. The search box and the side panel list the same files.`}
+        aria-label={
+          graph.kind === "packages"
+            ? `Dependency graph of ${plural(graph.nodes.size, "package")} with ${plural(graph.edges.size, "dependency", "dependencies")}. The search box and the side panel list the same packages.`
+            : `Dependency graph of ${plural(graph.nodes.size, "file")} and ${plural(graph.edges.size, "import")}. The search box and the side panel list the same files.`
+        }
       />
       <div className="controls">
         <button onClick={() => scene?.zoomIn()} aria-label="Zoom in" title="Zoom in">
@@ -87,11 +93,27 @@ export function GraphCanvas(props: Props) {
 function Tooltip({ hover: { node, x, y } }: { hover: Hover }) {
   return (
     <div className="tooltip" role="tooltip" style={{ left: x, top: y }}>
-      <p className="mono">{node.path}</p>
+      <p className="mono">
+        {fullName(node)} {node.version && <span className="muted">{node.version}</span>}
+      </p>
+      {node.kind === "package" ? (
+        <p>
+          used by <strong>{count(node.inDegree)}</strong>{" "}
+          {!node.external && (
+            <>
+              depends on <strong>{count(node.outDegree)}</strong> files <strong>{count(node.files ?? 0)}</strong>{" "}
+            </>
+          )}
+          <span className="muted">
+            {node.builtin ? "standard library" : node.external ? "external" : ""} {languageLabel(node)}
+          </span>
+        </p>
+      ) : (
       <p>
         imported by <strong>{count(node.inDegree)}</strong> imports <strong>{count(node.outDegree)}</strong> lines{" "}
-        <strong>{count(node.loc)}</strong> <span className="muted">{languageName(node.language)}</span>
+        <strong>{count(node.loc)}</strong> <span className="muted">{languageLabel(node)}</span>
       </p>
+      )}
     </div>
   );
 }

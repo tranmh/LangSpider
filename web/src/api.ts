@@ -10,14 +10,20 @@ export type Repo = {
 };
 
 export type GraphNode = {
-  id: string; // "<kind>:<key>", for files "file:<path>"
-  label: string;
-  kind: string;
-  language: string;
-  path: string;
+  id: string; // "file:<path>" or "package:<language>:<name>"
+  label: string; // file name, or the full name of a package
+  kind: "file" | "package";
+  language: string; // of a package its ecosystem, see ecosystemOf
+  path: string; // empty for packages
   loc: number;
   inDegree: number; // in the whole repo, not only in this view
   outDegree: number;
+  package?: string; // of a file: the name of its package
+  // Packages only
+  external?: boolean;
+  builtin?: boolean; // standard library or platform, also external
+  version?: string;
+  files?: number;
 };
 
 export type GraphEdge = {
@@ -25,11 +31,16 @@ export type GraphEdge = {
   source: string;
   target: string;
   kind: string;
-  count: number;
-  raw: string;
-  line: number;
-  importKind: string;
-  typeOnly: boolean;
+  // Between files; the server leaves out zero values.
+  count?: number;
+  raw?: string;
+  line?: number;
+  importKind?: string;
+  typeOnly?: boolean;
+  ambiguous?: boolean; // the most likely of several candidates
+  // Between packages
+  weight?: number; // number of imports
+  files?: number; // that contain them
 };
 
 export type Graph = {
@@ -45,12 +56,37 @@ export type DirectoryStats = {
   importedBy: number; // imports of these files
 };
 
+type PackageCounts = { internal: number; external: number; builtin: number };
+
+export type DeclaredDependency = {
+  id: string; // of the package node
+  name: string;
+  language: string;
+  version: string;
+  scope: "runtime" | "dev" | "optional" | "peer" | "indirect";
+  manifest: string;
+  used: boolean;
+};
+
 export type Stats = {
   files: number;
   loc: number;
   importEdges: number;
   languages: { name: string; files: number; loc: number }[];
   directories: DirectoryStats[];
+  packages: PackageCounts & { dependencies: number; languages: (PackageCounts & { name: string })[] };
+  dependencies: DeclaredDependency[];
+};
+
+export type FileCount = { path: string; count: number };
+
+/** What the details panel shows beyond the neighbours of a node. */
+export type Details = {
+  packages?: (GraphNode & { count: number })[]; // of a file: the external packages it uses
+  files?: FileCount[]; // of a package: its files with their lines
+  importers?: FileCount[]; // the files elsewhere that import it most
+  importedBy?: number; // all of them
+  dependencies?: Record<string, FileCount[]>; // by package, the files that import it most
 };
 
 export type Health = {
@@ -66,6 +102,7 @@ export type IngestSummary = {
   assetImports: number;
   externalImports: number;
   unresolved: number;
+  packages: number;
   externalPackages: number;
   parseErrors: number;
   durationMs: number;
@@ -107,7 +144,9 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 
 const repoPath = (id: string) => `/api/repos/${encodeURIComponent(id)}`;
 
-export type GraphQuery = { languages: string[]; pathPrefix: string; limit: number };
+export type GraphQuery =
+  | { view: "files"; languages: string[]; pathPrefix: string; limit: number }
+  | { view: "packages"; languages: string[]; external: boolean; builtin: boolean; limit: number };
 
 export const api = {
   health: () => request<Health>("/api/health"),
@@ -122,13 +161,18 @@ export const api = {
   eventsUrl: (id: string) => `${repoPath(id)}/events`,
   stats: (id: string, signal?: AbortSignal) => request<Stats>(`${repoPath(id)}/stats`, { signal }),
   graph: (id: string, q: GraphQuery, signal?: AbortSignal) => {
-    const params = new URLSearchParams({ view: "files", limit: String(q.limit) });
+    const params = new URLSearchParams({ view: q.view, limit: String(q.limit) });
     if (q.languages.length) params.set("lang", q.languages.join(","));
-    if (q.pathPrefix) params.set("pathPrefix", q.pathPrefix);
+    if (q.view === "packages") {
+      params.set("external", String(q.external));
+      params.set("builtin", String(q.builtin));
+    } else if (q.pathPrefix) params.set("pathPrefix", q.pathPrefix);
     return request<Graph>(`${repoPath(id)}/graph?${params}`, { signal });
   },
   neighbors: (id: string, node: string, limit: number, signal?: AbortSignal) => {
     const params = new URLSearchParams({ node, depth: "1", direction: "both", limit: String(limit) });
     return request<Graph>(`${repoPath(id)}/neighbors?${params}`, { signal });
   },
+  details: (id: string, node: string, signal?: AbortSignal) =>
+    request<Details>(`${repoPath(id)}/details?${new URLSearchParams({ node })}`, { signal }),
 };

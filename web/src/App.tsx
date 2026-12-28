@@ -1,20 +1,21 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { api, type Repo } from "./api";
+import { api, type GraphNode, type GraphQuery, type Repo } from "./api";
 import { AddRepoDialog } from "./components/AddRepoDialog";
-import { NodeDetails, RepoDetails } from "./components/DetailsPanel";
+import { FileDetails, RepoDetails } from "./components/DetailsPanel";
 import { Dialog } from "./components/Dialog";
 import { Drawer } from "./components/Drawer";
 import { FilterRail } from "./components/FilterRail";
 import { GraphCanvas } from "./components/GraphCanvas";
 import { Icon, Logo } from "./components/Icon";
 import { Legend } from "./components/Legend";
+import { PackageDetails } from "./components/PackageDetails";
 import { TopBar } from "./components/TopBar";
 import { count, plural } from "./format";
 import { computeGrouping } from "./graph/grouping";
 import { expandGraph, loadedGraph, type LoadedGraph } from "./graph/model";
 import { toApiError, useAsync, useIngest } from "./hooks";
 import { useTheme } from "./theme";
-import { LIMITS, openRepo, useViewState } from "./viewState";
+import { LIMITS, openRepo, openView, useViewState } from "./viewState";
 
 const LAST_REPO = "langspider.repo";
 const EXPAND_LIMIT = 150; // nodes added at once
@@ -40,15 +41,18 @@ export function App() {
 
   // An ingest changes ingestedAt and with it everything below.
   const repoKey = repo && `${repo.id} ${repo.ingestedAt}`;
-  const { languages, pathPrefix, limit } = view;
+  const { languages, pathPrefix, external, builtin, limit } = view;
+  const packages = view.view === "packages";
   const stats = useAsync(
     repo ? async (signal) => ({ repo: repo.id, ...(await api.stats(repo.id, signal)) }) : null,
     [repoKey, version],
   );
-  const query = { languages, pathPrefix, limit };
+  const query: GraphQuery = packages
+    ? { view: "packages", languages, external, builtin, limit }
+    : { view: "files", languages, pathPrefix, limit };
   const viewKey = `${repoKey} ${JSON.stringify(query)}`;
   const fetched = useAsync(
-    repo ? async (signal) => loadedGraph(repo.id, viewKey, await api.graph(repo.id, query, signal)) : null,
+    repo ? async (signal) => loadedGraph(repo.id, viewKey, query.view, await api.graph(repo.id, query, signal)) : null,
     [viewKey, version],
   );
   // The fetched graph plus what the user expanded since.
@@ -90,10 +94,23 @@ export function App() {
     selected && graph ? (signal) => api.neighbors(graph.repo, selected.id, NEIGHBOR_LIMIT, signal) : null,
     [graph?.repo, selected?.id, version],
   );
+  const details = useAsync(
+    selected && graph
+      ? async (signal) => ({ node: selected.id, ...(await api.details(graph.repo, selected.id, signal)) })
+      : null,
+    [graph?.repo, selected?.id, version],
+  );
+  const selectedDetails = details.data?.node === selected?.id ? details.data : undefined;
 
-  /** Selects a node and centres it, adding it to the canvas if needed. */
+  /** Selects a node and centres it, adding it to the canvas or changing the view if needed. */
   async function navigate(id: string) {
     if (!graph) return;
+    const kind = id.startsWith("package:") ? "packages" : "files";
+    if (kind !== graph.kind) {
+      linked.current = id;
+      patch({ ...openView(view, kind), node: id });
+      return;
+    }
     if (!graph.nodes.has(id)) {
       try {
         const around = await api.neighbors(graph.repo, id, NEIGHBOR_LIMIT);
@@ -116,9 +133,14 @@ export function App() {
     if (!graph || !node) return;
     try {
       const around = await api.neighbors(graph.repo, id, NEIGHBOR_LIMIT);
-      const fresh = around.nodes.filter((n) => !graph.nodes.has(n.id));
+      const wanted = (n: GraphNode) => !n.external || (n.builtin ? builtin : external);
+      const fresh = around.nodes.filter((n) => !graph.nodes.has(n.id) && wanted(n));
       if (fresh.length === 0) {
-        setNotice(`All neighbours of ${node.label} are already shown`);
+        setNotice(
+          around.nodes.every(wanted)
+            ? `All neighbours of ${node.label} are already shown`
+            : `The other neighbours of ${node.label} are of a kind that is switched off`,
+        );
         return;
       }
       const added = fresh.slice(0, EXPAND_LIMIT);
@@ -133,11 +155,11 @@ export function App() {
     }
   }
 
-  // A link may name a file beyond the node limit: bring it in once. After a
-  // filter change, a selected file that is filtered out is deselected instead.
+  // A link may name a node beyond the limit: bring it in once. After a
+  // filter change, a selected node that is filtered out is deselected instead.
   const linked = useRef(view.node);
   useEffect(() => {
-    if (!graph || !view.node || view.repo !== graph.repo || loading) return;
+    if (!graph || !view.node || view.repo !== graph.repo || view.view !== graph.kind || loading) return;
     if (linked.current) {
       linked.current = "";
       void navigate(view.node);
@@ -182,7 +204,8 @@ export function App() {
       </Message>
     );
   } else {
-    const filtered = languages.length > 0 || pathPrefix !== "";
+    const filtered = languages.length > 0 || (packages ? !external : pathPrefix !== "");
+    const noun = packages ? "package" : "file";
     main = (
       <>
         <GraphCanvas
@@ -201,9 +224,9 @@ export function App() {
         />
         {graph.nodes.size === 0 && !loading && (
           <div className="canvas-message">
-            <Message title={filtered ? "No file matches the filters" : "No source files"}>
+            <Message title={filtered ? `No ${noun} matches the filters` : "No source files"}>
               {filtered ? (
-                <button className="button" onClick={() => patch({ languages: [], pathPrefix: "" })}>
+                <button className="button" onClick={() => patch({ languages: [], pathPrefix: "", external: true })}>
                   Clear filters
                 </button>
               ) : (
@@ -213,7 +236,7 @@ export function App() {
           </div>
         )}
         {graph.nodes.size < graph.total.nodes && (
-          <Truncation shown={graph.nodes.size} total={graph.total.nodes} limit={limit} onLimit={(n) => patch({ limit: n })} />
+          <Truncation noun={`${noun}s`} shown={graph.nodes.size} total={graph.total.nodes} limit={limit} onLimit={(n) => patch({ limit: n })} />
         )}
       </>
     );
@@ -225,10 +248,12 @@ export function App() {
         repos={repos.data ?? []}
         repo={repo}
         job={ingest.job}
+        view={view.view}
         nodes={nodes}
         truncated={graph !== undefined && graph.nodes.size < graph.total.nodes}
         theme={theme}
         onRepo={(id) => patch(openRepo(id))}
+        onView={(v) => v !== view.view && patch(openView(view, v))}
         onAdd={openAdd}
         onDelete={setDeleting}
         onNode={navigate}
@@ -239,7 +264,8 @@ export function App() {
         view={view}
         legend={
           grouping &&
-          !error && <Legend grouping={grouping} typeOnly={hasTypeOnly && view.typeOnly} onHover={setLegendGroup} />
+          graph &&
+          !error && <Legend kind={graph.kind} grouping={grouping} typeOnly={hasTypeOnly && view.typeOnly} onHover={setLegendGroup} />
         }
         onChange={patch}
       />
@@ -249,17 +275,30 @@ export function App() {
           {notice && <span>{notice}</span>}
         </div>
       </main>
-      {selected ? (
-        <NodeDetails
+      {selected?.kind === "package" && shown ? (
+        <PackageDetails
+          key={selected.id}
           node={selected}
           neighbors={neighbors}
+          details={selectedDetails}
+          declared={shown.stats.dependencies}
+          onNavigate={navigate}
+          onExpand={expand}
+          onClose={() => patch({ node: "" })}
+        />
+      ) : selected ? (
+        <FileDetails
+          key={selected.id}
+          node={selected}
+          neighbors={neighbors}
+          details={selectedDetails}
           onNavigate={navigate}
           onExpand={expand}
           onFolder={(pathPrefix) => patch({ pathPrefix })}
           onClose={() => patch({ node: "" })}
         />
       ) : shown && !error ? (
-        <RepoDetails repo={shown.repo} stats={shown.stats} nodes={nodes} onNavigate={navigate} />
+        <RepoDetails kind={shown.graph.kind} repo={shown.repo} stats={shown.stats} nodes={nodes} onNavigate={navigate} />
       ) : (
         <aside className="details" />
       )}
@@ -340,11 +379,11 @@ function Failure({ message, onRetry }: { message: string; onRetry: () => void })
   );
 }
 
-function Truncation(props: { shown: number; total: number; limit: number; onLimit: (limit: number) => void }) {
+function Truncation(props: { noun: string; shown: number; total: number; limit: number; onLimit: (limit: number) => void }) {
   const next = LIMITS.find((l) => l > props.limit);
   return (
     <div className="truncation">
-      Showing {count(props.shown)} of {count(props.total)} files, the most connected first
+      Showing {count(props.shown)} of {count(props.total)} {props.noun}, the most connected first
       {next && (
         <button className="link" onClick={() => props.onLimit(next)}>
           {next >= props.total ? "Show all" : `Show ${count(next)}`}

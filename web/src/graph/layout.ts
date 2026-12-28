@@ -84,7 +84,7 @@ export function removeOverlaps(positions: Map<string, Point>, radius: (id: strin
   for (const id in moved) positions.set(id, moved[id]);
 }
 
-function settingsFor(order: number): ForceAtlas2Settings {
+function settingsFor(order: number, gravity: number): ForceAtlas2Settings {
   return {
     ...forceAtlas2.inferSettings(order),
     barnesHutOptimize: order > 1000,
@@ -92,12 +92,15 @@ function settingsFor(order: number): ForceAtlas2Settings {
     linLogMode: true,
     outboundAttractionDistribution: false,
     strongGravityMode: false,
-    gravity: 1,
+    gravity,
     scalingRatio: 4,
   };
 }
 
-/** Runs ForceAtlas2 in a web worker until the graph stops moving. */
+/**
+ * Runs ForceAtlas2 in a web worker until the graph stops moving.
+ * Package graphs fall into several parts, which more gravity keeps together.
+ */
 export class ForceLayout {
   private worker?: FA2Worker;
 
@@ -122,7 +125,7 @@ export class ForceLayout {
     }
     if (graph.size === 0) return;
 
-    const worker = new FA2Worker(graph, { settings: settingsFor(graph.order) });
+    const worker = new FA2Worker(graph, { settings: settingsFor(graph.order, g.kind === "packages" ? 4 : 1) });
     // Mostly bounded by iterations, so that a reload ends in the same picture.
     const maxIterations = Math.min(2000, Math.max(500, 1_000_000 / graph.order));
     const deadline = performance.now() + 15_000;

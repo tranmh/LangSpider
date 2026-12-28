@@ -1,0 +1,24 @@
+builtin embed
+example.com/app: main.go main_test.go
+example.com/app/internal/broken: internal/broken/broken.go
+example.com/app/internal/dot: internal/dot/dot.go
+example.com/app/internal/store: internal/store/open.go internal/store/store.go internal/store/store_test.go
+example.com/app/tools/gen: tools/gen/gen.go
+builtin fmt
+external github.com/acme/kit/v2 v2.1.0
+external go.vanity.dev/deep/module v1.0.0
+external golang.org/x/tools 
+external gopkg.in/yaml.v3 
+builtin testing
+example.com/app -> example.com/app/internal/dot 1/1
+example.com/app -> example.com/app/internal/store 3/2
+example.com/app -> example.com/app/tools/gen 1/1
+example.com/app -> github.com/acme/kit/v2 1/1
+example.com/app -> go.vanity.dev/deep/module 1/1
+example.com/app/internal/broken -> example.com/app/internal/dot 1/1
+example.com/app/internal/store -> example.com/app/internal/dot 1/1
+example.com/app/tools/gen -> example.com/app/internal/dot 1/1
+example.com/app/tools/gen -> golang.org/x/tools 1/1
+example.com/app/tools/gen -> gopkg.in/yaml.v3 1/1
+declares github.com/acme/kit/v2 v2.1.0 runtime in go.mod
+declares go.vanity.dev/deep/module v1.0.0 runtime in go.mod

@@ -1,0 +1,24 @@
+external Unused 
+cfg: cfg/settings.h
+builtin errno.h
+generated/headers: generated/headers/gen.h
+include: include/calc.h
+modules/one: modules/one/dup.h
+modules/two: modules/two/dup.h
+modules/two/deep: modules/two/deep/user.c
+external openssl 
+src: src/a.h src/b.h src/calc.c src/main.c
+src/util: src/util/str.h
+builtin stdio.h
+builtin string.h
+builtin sys/stat.h
+external zlib 1.2
+modules/two/deep -> modules/two 1/1
+src -> cfg 1/1
+src -> generated/headers 1/1
+src -> include 2/2
+src -> openssl 1/1
+src -> src/util 1/1
+src -> zlib 1/1
+declares Unused  runtime in CMakeLists.txt
+declares zlib 1.2 runtime in CMakeLists.txt

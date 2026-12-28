@@ -1,0 +1,37 @@
+Acme\Shop: src/Base.php src/Cart.php src/Coupon.php src/Discounts.php src/Marker.php src/functions.php
+Acme\Shop\Config: src/config.php
+Acme\Shop\Contracts: src/Contracts/Countable.php
+Acme\Shop\Generated: gen2/Table.php
+Acme\Shop\Model: src/Model/Item.php src/Model/Order.php src/Model/Price.php src/Model/Tax.php
+Acme\Shop\Tests: tests/CartTest.php
+First: bootstrap.php
+external Other\Pkg 
+external Vendor\Lib 
+external acme/unused 1.0
+lib/Legacy: lib/Legacy/Db.php
+external monolog/monolog ^3.0
+external nesbot/carbon 
+builtin php
+external phpunit/phpunit ^10
+external symfony/console ^6.4
+web: web/index.php
+web/inc: web/inc/footer.php web/inc/header.php
+Acme\Shop -> Acme\Shop\Config 1/1
+Acme\Shop -> Acme\Shop\Contracts 1/1
+Acme\Shop -> Acme\Shop\Generated 1/1
+Acme\Shop -> Acme\Shop\Model 4/1
+Acme\Shop -> Other\Pkg 1/1
+Acme\Shop -> Vendor\Lib 1/1
+Acme\Shop -> monolog/monolog 1/1
+Acme\Shop -> nesbot/carbon 1/1
+Acme\Shop -> symfony/console 1/1
+Acme\Shop\Tests -> Acme\Shop 1/1
+Acme\Shop\Tests -> phpunit/phpunit 1/1
+web -> Acme\Shop 1/1
+web -> First 1/1
+web -> lib/Legacy 1/1
+web -> web/inc 4/1
+declares acme/unused 1.0 runtime in composer.json
+declares monolog/monolog ^3.0 runtime in composer.json
+declares phpunit/phpunit ^10 dev in composer.json
+declares symfony/console ^6.4 runtime in composer.json
