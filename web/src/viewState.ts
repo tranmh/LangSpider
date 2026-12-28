@@ -28,10 +28,11 @@ export type ViewState = {
   question: string; // id of the question that was asked last
   params: Params; // those given for it
   show: boolean; // its answer is on the canvas
+  ask: string; // what the model was asked last; a link only fills it in
 };
 
 export type ViewName = GraphName;
-export type PanelName = "questions" | "cypher";
+export type PanelName = "questions" | "cypher" | "ask";
 
 export type ColorBy = "language" | "directory" | "community" | "package" | "file" | "type";
 export type SizeBy = "degree" | "in" | "out" | "files" | "loc";
@@ -75,6 +76,7 @@ const defaults: ViewState = {
   question: "",
   params: {},
   show: false,
+  ask: "",
 };
 
 const PARAM = "q."; // what the names of the parameters of a question start with
@@ -124,10 +126,11 @@ function parse(search: string): ViewState {
     file: q.get("file") ?? "",
     package: q.get("package") ?? "",
     confidence: oneOf(q.get("confidence"), confidences, defaults.confidence),
-    panel: oneOf(q.get("panel"), ["questions", "cypher"], ""),
+    panel: oneOf(q.get("panel"), ["questions", "cypher", "ask"], ""),
     question: q.get("q") ?? "",
     params: parseParams(q),
     show: q.get("show") === "1",
+    ask: q.get("ask") ?? "",
   };
 }
 
@@ -159,6 +162,7 @@ function format(v: ViewState): string {
     for (const [name, value] of Object.entries(v.params)) q.set(PARAM + name, String(value));
     if (v.show) q.set("show", "1");
   }
+  if (v.ask) q.set("ask", v.ask);
   return `?${q}`;
 }
 
@@ -199,6 +203,7 @@ export const openRepo = (repo: string): Partial<ViewState> => ({
   question: "",
   params: {},
   show: false,
+  ask: "",
 });
 
 /** The part of the repo in the Calls view; without any it is all of it. */

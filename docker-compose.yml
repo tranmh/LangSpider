@@ -9,6 +9,29 @@ services:
     environment:
       NEO4J_AUTH: neo4j/langspider-dev
       NEO4J_PLUGINS: '["apoc"]'
+      # Queries of users and language models are checked by internal/cypher. Should
+      # that ever let one through, the database cannot reach files or addresses
+      # either, and does not even load the procedures that could. In the names of
+      # settings "_" stands for "." and "__" for "_".
+      NEO4J_dbms_security_allow__csv__import__from__file__urls: "false"
+      NEO4J_internal_dbms_cypher__ip__blocklist: "0.0.0.0/0,::/0" # LOAD CSV; there is no public setting for it
+      NEO4J_apoc_import_file_enabled: "false"
+      NEO4J_apoc_export_file_enabled: "false"
+      # The procedures and functions that internal/cypher allows, which a test compares.
+      NEO4J_dbms_security_procedures_allowlist: "\
+        apoc.path.expand,apoc.path.expandConfig,apoc.path.spanningTree,apoc.path.subgraphAll,apoc.path.subgraphNodes,\
+        apoc.path.combine,apoc.path.create,apoc.path.elements,apoc.path.slice,\
+        apoc.algo.aStar,apoc.algo.aStarConfig,apoc.algo.allSimplePaths,apoc.algo.cover,apoc.algo.dijkstra,\
+        apoc.neighbors.athop,apoc.neighbors.athop.count,apoc.neighbors.byhop,apoc.neighbors.byhop.count,\
+        apoc.neighbors.tohop,apoc.neighbors.tohop.count,\
+        apoc.nodes.cycles,apoc.nodes.connected,apoc.nodes.isDense,\
+        apoc.meta.data,apoc.meta.graph,apoc.meta.schema,apoc.meta.stats,\
+        apoc.meta.cypher.isType,apoc.meta.cypher.type,apoc.meta.cypher.types,\
+        apoc.agg.*,apoc.coll.*,apoc.date.*,apoc.map.*,apoc.math.*,apoc.node.*,apoc.number.*,apoc.rel.*,apoc.temporal.*,apoc.text.*,\
+        apoc.convert.fromJsonList,apoc.convert.fromJsonMap,apoc.convert.toJson,apoc.convert.toList,apoc.convert.toMap,\
+        apoc.convert.toSet,apoc.convert.toSortedJsonMap"
+      # Those of them that need more than the public API of Neo4j.
+      NEO4J_dbms_security_procedures_unrestricted: "apoc.meta.*,apoc.node.*,apoc.nodes.*,apoc.rel.*"
     volumes:
       - neo4j-data:/data
     healthcheck:

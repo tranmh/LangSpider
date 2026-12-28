@@ -161,7 +161,7 @@ function CellView({ value, repo, onNode }: { value: Cell; repo: string; onNode: 
 const numberText = (n: number) => (Number.isInteger(n) || Math.abs(n) >= 1 ? count(n) : n.toLocaleString("en-US", { maximumSignificantDigits: 3 }));
 
 /** A value as text, with nodes by their names. */
-function plain(value: Cell): string {
+export function plain(value: Cell): string {
   if (value === null) return "";
   if (Array.isArray(value)) return value.map(plain).join(", ");
   if (!isObject(value)) return String(value);

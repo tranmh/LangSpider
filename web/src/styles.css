@@ -1971,3 +1971,214 @@ progress::-moz-progress-bar {
 .tooltip .tooltip-path {
   color: var(--ink-2);
 }
+
+/* Ask */
+
+.ask {
+  display: grid;
+  grid-template-columns: 340px minmax(0, 1fr);
+  height: 100%;
+}
+
+.ask-form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 14px;
+  border-right: 1px solid var(--line);
+  overflow-y: auto;
+}
+
+.ask-form > * {
+  flex: none;
+}
+
+.ask-form textarea {
+  width: 100%;
+  padding: 7px 9px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--app);
+  color: inherit;
+  font: inherit;
+  resize: vertical;
+}
+
+.ask-form textarea:focus-visible {
+  outline-offset: -1px;
+}
+
+.ask-form textarea::placeholder {
+  color: var(--ink-3);
+}
+
+.ask-context {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  color: var(--ink-2);
+  font-size: 12px;
+}
+
+.ask-context > :first-child {
+  flex: none;
+}
+
+.ask-buttons {
+  display: flex;
+  gap: 6px;
+}
+
+.ask-examples {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.ask-start {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  max-width: 600px;
+  padding: 16px;
+  color: var(--ink-2);
+}
+
+.ask-examples button {
+  padding: 3px 9px;
+  border: 1px solid var(--line-strong);
+  border-radius: 12px;
+  color: var(--ink-2);
+  font-size: 12px;
+  text-align: left;
+}
+
+.ask-examples button:hover {
+  border-color: var(--ink-3);
+  color: var(--ink);
+}
+
+.ask-provider {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+  font-size: 12px;
+}
+
+.ask-provider > label:first-child {
+  color: var(--ink-2);
+}
+
+.ask-check {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.conversation {
+  overflow-y: auto;
+}
+
+.conversation > li {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-width: 1000px;
+  padding: 14px 18px;
+}
+
+.conversation > li + li {
+  border-top: 1px solid var(--line);
+}
+
+/* The newest answer can always be scrolled to the top. */
+.conversation > li:last-child {
+  min-height: 100%;
+}
+
+.conversation h3 {
+  font-size: 13px;
+  font-weight: 650;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.ask-text {
+  max-width: 80ch;
+  font-size: 14px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.conversation .hint {
+  max-width: 90ch;
+  font-size: 12px;
+}
+
+.ask-progress {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.ask-result {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  overflow: hidden;
+}
+
+.ask-result > header {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  padding: 7px 8px 7px 12px;
+}
+
+.ask-result .answer-body {
+  max-height: 260px;
+  border-top: 1px solid var(--line);
+}
+
+.ask-number {
+  padding: 0 12px 10px;
+  font-size: 26px;
+  font-weight: 650;
+}
+
+.ask-builtin {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  color: var(--ink-2);
+  font-size: 12px;
+}
+
+.ask-query-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.ask-query pre {
+  margin: 6px 0;
+  padding: 9px 11px;
+  border-radius: 6px;
+  background: var(--app);
+  overflow-x: auto;
+}
+
+.conversation footer {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  font-size: 12px;
+}
+
+.conversation .link:disabled {
+  color: var(--ink-3);
+  text-decoration: none;
+}

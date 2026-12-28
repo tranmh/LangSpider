@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"langspider/internal/api"
+	"langspider/internal/ask"
 	"langspider/internal/graph"
 	"langspider/internal/ingest"
 )
@@ -31,6 +32,13 @@ environment:
   LANGSPIDER_ALLOWED_HOSTS  host names under which browsers may reach the server,
                             separated by commas; needed if it listens elsewhere
   LANGSPIDER_QUERY_TIMEOUT  longest time for a query of the Cypher console (10s)
+  LANGSPIDER_ASK_PROVIDER   who answers questions in plain language by default:
+                            claude-cli (default), which runs the installed claude
+                            command, or anthropic-api
+  LANGSPIDER_ASK_MODEL      model for both; by default the one of the claude
+                            command, or claude-sonnet-5-6 with the API
+  LANGSPIDER_ASK_TIMEOUT    longest time for an answer of the model (120s)
+  ANTHROPIC_API_KEY         key for anthropic-api
   LANGSPIDER_DATA           directory for clones of remote repos
 `
 
@@ -40,6 +48,9 @@ type config struct {
 	dataDir                            string // holds clones of remote repos
 	allowedHosts                       []string
 	queryTimeout                       time.Duration // of the Cypher console
+	askProvider, askModel              string
+	askTimeout                         time.Duration
+	anthropicKey                       string
 }
 
 func loadConfig() (config, error) {
@@ -55,6 +66,10 @@ func loadConfig() (config, error) {
 	if err != nil || timeout < time.Second {
 		return config{}, fmt.Errorf("LANGSPIDER_QUERY_TIMEOUT must be a duration of at least a second, like 30s")
 	}
+	askTimeout, err := time.ParseDuration(cmp.Or(os.Getenv("LANGSPIDER_ASK_TIMEOUT"), "120s"))
+	if err != nil || askTimeout < time.Second {
+		return config{}, fmt.Errorf("LANGSPIDER_ASK_TIMEOUT must be a duration of at least a second, like 120s")
+	}
 	return config{
 		neo4jURI:      cmp.Or(os.Getenv("NEO4J_URI"), "bolt://localhost:7687"),
 		neo4jUser:     cmp.Or(os.Getenv("NEO4J_USER"), "neo4j"),
@@ -63,6 +78,10 @@ func loadConfig() (config, error) {
 		dataDir:       dataDir,
 		allowedHosts:  strings.FieldsFunc(os.Getenv("LANGSPIDER_ALLOWED_HOSTS"), func(r rune) bool { return r == ',' || r == ' ' }),
 		queryTimeout:  timeout,
+		askProvider:   cmp.Or(os.Getenv("LANGSPIDER_ASK_PROVIDER"), "claude-cli"),
+		askModel:      os.Getenv("LANGSPIDER_ASK_MODEL"),
+		askTimeout:    askTimeout,
+		anthropicKey:  os.Getenv("ANTHROPIC_API_KEY"),
 	}, nil
 }
 
@@ -106,9 +125,14 @@ func serve(cfg config) error {
 
 	limits := graph.DefaultQueryLimits
 	limits.Timeout = cfg.queryTimeout
+	asker, err := ask.NewService(db, limits, cfg.askProvider,
+		ask.NewClaudeCLI(cfg.askModel, cfg.askTimeout), ask.NewAnthropicAPI(cfg.anthropicKey, cfg.askModel, cfg.askTimeout))
+	if err != nil {
+		return fmt.Errorf("LANGSPIDER_ASK_PROVIDER: %w", err)
+	}
 	srv := &http.Server{
 		Addr:              cfg.addr,
-		Handler:           api.NewHandler(db, ingests, api.Options{Addr: cfg.addr, AllowedHosts: cfg.allowedHosts, QueryLimits: limits}),
+		Handler:           api.NewHandler(db, ingests, api.Options{Addr: cfg.addr, AllowedHosts: cfg.allowedHosts, QueryLimits: limits, Asker: asker}),
 		ReadHeaderTimeout: 10 * time.Second,
 		// Ends event streams on shutdown, which would otherwise wait for them.
 		BaseContext: func(net.Listener) context.Context { return ctx },

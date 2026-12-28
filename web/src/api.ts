@@ -181,6 +181,42 @@ export type RelationshipCell = { _rel: string; props: Record<string, Cell>; reve
 export type PathCell = { _path: (NodeCell | RelationshipCell)[] };
 export type Cell = string | number | boolean | null | NodeCell | RelationshipCell | PathCell | Cell[] | { [key: string]: Cell };
 
+export type Provider = { id: string; label: string; available: boolean; reason?: string; hint?: string; model: string; default: boolean };
+
+export type AskPhase = "thinking" | "querying" | "correcting" | "summarising";
+
+export type AskRequest = {
+  repo: string;
+  question: string;
+  provider?: string;
+  history: { question: string; cypher: string; builtin?: { id: string; params: Params }; result: string }[];
+  context: { view: GraphName; selected: string };
+  summarise: boolean;
+};
+
+/** What the model has made of a question: a query or a built-in question with its result, or clarify or cannot. */
+export type ModelAnswer = Partial<CypherResult> & {
+  clarify?: string; // a question back
+  candidates?: { id: string; label: string; question: string }[]; // what may be meant; question names it in full
+  cannot?: string; // the reason
+  title?: string;
+  kind?: "table" | "graph" | "number";
+  cypher?: string;
+  builtin?: { id: string; title: string; params: Params }; // what has the answer, in place of the query
+  charts?: Chart[]; // of a built-in question, as highlight
+  highlight?: Highlight;
+  explanation?: string;
+  summary?: string;
+  corrected?: string; // what was wrong with the first query
+  attempts: number;
+  provider: string;
+  model: string;
+  ms: number;
+  usage: { inputTokens: number; outputTokens: number; costUSD?: number };
+};
+
+type AskEvent = { phase: AskPhase } | { phase: "done"; result: ModelAnswer } | ({ phase: "error"; status: number; error: string } & Record<string, unknown>);
+
 type SchemaEntry = { name: string; properties: { name: string; type: string }[] };
 export type Schema = { nodes: SchemaEntry[]; relationships: (SchemaEntry & { patterns: [from: string, to: string][] })[] };
 
@@ -260,6 +296,40 @@ export type Direction = "in" | "out" | "both";
 
 type NeighborQuery = { depth?: number; direction?: Direction; limit: number; confidence?: Confidence };
 
+/** Asks the model, which takes a while; the server tells what it is doing. */
+async function askModel(body: AskRequest, onPhase: (phase: AskPhase) => void, signal: AbortSignal): Promise<ModelAnswer> {
+  const lost = "The connection to the LangSpider server was lost.";
+  let text = "";
+  try {
+    const res = await fetch("/api/ask", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Accept: "text/event-stream" },
+      body: JSON.stringify(body),
+      signal,
+    });
+    if (!res.ok || !res.body) {
+      const problem = await res.json().catch(() => undefined);
+      throw new ApiError(res.status, problem?.error ?? `The server answered with HTTP ${res.status}.`, problem);
+    }
+    const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) throw new ApiError(0, lost);
+      const events = (text + value).split("\n\n");
+      text = events.pop()!;
+      for (const line of events) {
+        const event = JSON.parse(line.slice("data: ".length)) as AskEvent;
+        if (event.phase === "done") return event.result;
+        if (event.phase === "error") throw new ApiError(event.status, event.error, event);
+        onPhase(event.phase);
+      }
+    }
+  } catch (err) {
+    if (signal.aborted || err instanceof ApiError) throw err;
+    throw new ApiError(0, lost);
+  }
+}
+
 const post = <T>(path: string, body: unknown, signal?: AbortSignal) =>
   request<T>(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), signal });
 
@@ -268,6 +338,8 @@ export const api = {
   ask: (id: string, repo: string, params: Params, signal?: AbortSignal) =>
     post<Answer>(`/api/queries/${encodeURIComponent(id)}`, { repo, params }, signal),
   cypher: (repo: string, query: string, signal?: AbortSignal) => post<CypherResult>("/api/cypher", { repo, query }, signal),
+  providers: () => request<Provider[]>("/api/ask/providers"),
+  askModel,
   schema: () => request<Schema>("/api/cypher/schema"),
   health: () => request<Health>("/api/health"),
   repos: (signal?: AbortSignal) => request<Repo[]>("/api/repos", { signal }),

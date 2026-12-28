@@ -2,6 +2,8 @@ package cypher
 
 import (
 	"errors"
+	"os"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -139,5 +141,35 @@ func TestString(t *testing.T) {
 	}
 	if _, err := CheckReadOnly("RETURN " + String(`x\' CREATE (n) //`)); err != nil {
 		t.Error(err)
+	}
+}
+
+// The database must load what the check allows, and nothing more.
+func TestDatabaseLoadsTheSame(t *testing.T) {
+	compose, err := os.ReadFile("../../docker-compose.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, rest, _ := strings.Cut(string(compose), "procedures_allowlist: \"")
+	list, _, ok := strings.Cut(rest, "\"")
+	if !ok {
+		t.Fatal("docker-compose.yml has no list of procedures")
+	}
+	got := strings.FieldsFunc(list, func(r rune) bool { return strings.ContainsRune(", \\\n", r) })
+	var want []string
+	for _, name := range append(Procedures(), Functions()...) {
+		if strings.HasPrefix(name, "apoc.") {
+			if strings.HasSuffix(name, ".") {
+				name += "*"
+			}
+			want = append(want, name)
+		}
+	}
+	slices.Sort(got)
+	slices.Sort(want)
+	// The wildcards for functions cover some procedures.
+	want = slices.DeleteFunc(want, func(name string) bool { return strings.HasPrefix(name, "apoc.coll.") && name != "apoc.coll.*" })
+	if !slices.Equal(got, want) {
+		t.Errorf("docker-compose.yml:\n got  %v\n want %v", got, want)
 	}
 }

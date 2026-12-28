@@ -56,7 +56,7 @@ func (f *fakeQueries) Subgraph(_ context.Context, _ string, ids []string, _ stri
 
 func TestQueries(t *testing.T) {
 	db := &fakeQueries{}
-	handler := newHandler(db, nil, fstest.MapFS{}, graph.QueryLimits{Rows: 7})
+	handler := newHandler(db, nil, nil, fstest.MapFS{}, graph.QueryLimits{Rows: 7})
 	for _, tt := range []struct {
 		name, method, path, body string
 		failure                  error

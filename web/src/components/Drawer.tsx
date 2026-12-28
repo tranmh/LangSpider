@@ -7,7 +7,7 @@ const MIN_HEIGHT = 180;
 const maxHeight = () => Math.max(MIN_HEIGHT, window.innerHeight - 260); // some of the graph stays in view
 const clamp = (height: number) => Math.min(maxHeight(), Math.max(MIN_HEIGHT, height));
 
-const tabs: [PanelName | "ask", string][] = [
+const tabs: [PanelName, string][] = [
   ["questions", "Questions"],
   ["cypher", "Cypher"],
   ["ask", "Ask"],
@@ -47,7 +47,7 @@ export function Drawer({ panel, onPanel, panels }: Props) {
   function onTabKey(e: KeyboardEvent<HTMLElement>) {
     const step = { ArrowLeft: -1, ArrowRight: 1 }[e.key];
     if (!step) return;
-    const buttons = [...e.currentTarget.querySelectorAll<HTMLButtonElement>("[role=tab]:not(:disabled)")];
+    const buttons = [...e.currentTarget.querySelectorAll<HTMLButtonElement>("[role=tab]")];
     const next = buttons[(buttons.indexOf(document.activeElement as HTMLButtonElement) + step + buttons.length) % buttons.length];
     next.focus();
     if (panel) next.click();
@@ -76,25 +76,19 @@ export function Drawer({ panel, onPanel, panels }: Props) {
       )}
       <div className="drawer-tabs">
         <div role="tablist" onKeyDown={onTabKey}>
-          {tabs.map(([name, label]) =>
-            name === "ask" ? (
-              <button key={name} role="tab" aria-selected={false} disabled title="Not available yet">
-                {label}
-              </button>
-            ) : (
-              <button
-                key={name}
-                role="tab"
-                id={`tab-${name}`}
-                aria-selected={panel === name}
-                aria-controls={visited.includes(name) ? `panel-${name}` : undefined}
-                tabIndex={panel === name || (!panel && name === "questions") ? 0 : -1}
-                onClick={() => onPanel(name)}
-              >
-                {label}
-              </button>
-            ),
-          )}
+          {tabs.map(([name, label]) => (
+            <button
+              key={name}
+              role="tab"
+              id={`tab-${name}`}
+              aria-selected={panel === name}
+              aria-controls={visited.includes(name) ? `panel-${name}` : undefined}
+              tabIndex={panel === name || (!panel && name === "questions") ? 0 : -1}
+              onClick={() => onPanel(name)}
+            >
+              {label}
+            </button>
+          ))}
         </div>
         {panel && (
           <button className="icon-button" aria-label="Close the panel" title="Close the panel" onClick={() => onPanel("")}>

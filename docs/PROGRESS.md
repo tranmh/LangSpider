@@ -11,8 +11,8 @@ Status values: pending, coding, in review, fixing, done.
 | 3 | UI shell with Sigma canvas on the files view | done | 6947bb8 | sigma 4.1, graphology 0.26; ~60 fps on 2,000 nodes with a GPU (agent-measured) | |
 | 4 | Remaining languages (Python, PHP, C, C++, C#), manifests, package graph | done | 52c3f56 | all 8 languages ingest; package graph + Packages view; checked against ast, Roslyn, gcc -MM, go list (agent-run) | |
 | 5 | Call graph extraction/resolution for all languages; calls view | done | 81ddecf | 229k call edges across 17 repos; Go recall 99.3–99.8% vs a go/types oracle (agent-run) | |
-| 6 | Built-in questions + Cypher console | done | (next log line) | 13 questions, each under 0.7s on the largest repos (agent-measured); read-only console with query guard | |
-| 7 | Ask: natural language to Cypher (claude CLI default, Anthropic API alternative) | pending | | |
+| 6 | Built-in questions + Cypher console | done | 414323f | 13 questions, each under 0.7s on the largest repos (agent-measured); read-only console with query guard | |
+| 7 | Ask: natural language to Cypher (claude CLI default, Anthropic API alternative) | done | (next log line) | `claude -p` default with tools off; API provider tested against a mock server only (no key available) | |
 | 8 | Polish: filters, layouts, README with embedded screenshots | pending | | screenshots from public repos only (redis, hono, leveldb, fmt, cobra), stored in docs/screenshots/ |
 
 ## Log
@@ -53,3 +53,13 @@ Status values: pending, coding, in review, fixing, done.
   - Verified on cobra against an independent script (agent-run): per-level breadth of `Command.ExecuteC` (17/52/31 down, 4/10/196 up), longest chain of 15 steps, cycles, 60 shortest paths.
   - Remaining risks: one huge record is decoded before the size cap applies; a pathological regex may outlive the timeout. Carry forward to step 7: harden docker-compose (disable CSV file import, restrict procedures) as defence in depth.
   - No automated frontend tests; initial JS is 813 kB (225 kB gzip), the Cypher editor loads on demand.
+- 2026-12-28: step 6 committed (414323f); step 7 handed to Opus.
+- 2026-12-29: step 7 reviewed (rebuild, tests, one real question through the built server via `claude -p`, Host check). Four findings sent back and fixed:
+  - the model can now answer with a built-in question (`{builtin: {id, params}}`) for things Cypher cannot do (longest chain, long cycles, layering);
+  - summary counts come from server-side facts, and a summary stating a number not found in the data is dropped;
+  - a bare name matching several nodes (e.g. `dict.h` in redis) returns a clarify with clickable candidates;
+  - Anthropic API default model is `claude-sonnet-5-6` as planned (the agent had set Opus), plain Messages API, no beta options.
+  - Evaluation with the real CLI (agent-run): 40 questions on 5 repos; valid Cypher after at most one retry 37/37; ground truth matched 38/40 before the fixes, and the two failures pass after them (the other 38 were not re-run with the final prompt). Median latency 8.5s.
+  - CLI provider: `claude --print --tools "" --strict-mcp-config --setting-sources "" …`, prompt on stdin, empty temp working directory, allow-listed environment, 120s timeout. The CLI picks the model unless `LANGSPIDER_ASK_MODEL` is set (seen: Haiku in the agent's runs, Opus in mine). The CLI itself adds account e-mail, working directory and OS details to requests; the UI privacy note says so.
+  - Not verified: the Anthropic API provider against the real API (no `ANTHROPIC_API_KEY` here).
+  - Database hardening in docker-compose: CSV/file import off, `LOAD CSV` addresses blocked via `internal.dbms.cypher_ip_blocklist` (internal setting — re-check on Neo4j upgrades), procedure allow-list equal to the guard's. Container recreated, data intact (17 repos).

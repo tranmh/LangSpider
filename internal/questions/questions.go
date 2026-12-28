@@ -114,6 +114,26 @@ var ErrUnknown = fmt.Errorf("unknown question")
 // Catalogue lists all questions, those of a group together.
 func Catalogue() []Question { return catalogue }
 
+// NodeParams returns the parameters of a question that take a node, with the kind
+// of node that they need for the given ones: file, package or function.
+func NodeParams(id string, params map[string]any) (map[string]string, error) {
+	i := slices.IndexFunc(catalogue, func(q Question) bool { return q.ID == id })
+	if i < 0 {
+		return nil, ErrUnknown
+	}
+	on := catalogue[i].Views[0]
+	if given, ok := params["on"].(string); ok && slices.Contains(catalogue[i].Views, given) {
+		on = given
+	}
+	nodes := map[string]string{}
+	for _, p := range catalogue[i].Params {
+		if p.Type == "node" {
+			nodes[p.Name] = kinds[on].node
+		}
+	}
+	return nodes, nil
+}
+
 // Run answers a question.
 func Run(ctx context.Context, db DB, id, repo string, params map[string]any) (*Result, error) {
 	i := slices.IndexFunc(catalogue, func(q Question) bool { return q.ID == id })

@@ -39,6 +39,7 @@ type Options struct {
 	// which the server may be addressed.
 	AllowedHosts []string
 	QueryLimits  graph.QueryLimits // of the Cypher console
+	Asker        Asker             // answers questions in plain language
 }
 
 // NewHandler returns the handler for the API and the UI.
@@ -47,10 +48,10 @@ func NewHandler(db DB, ing Ingester, options Options) http.Handler {
 	if err != nil {
 		panic(err) // the path is a compile-time constant
 	}
-	return checkHost(options, newHandler(db, ing, ui, options.QueryLimits))
+	return checkHost(options, newHandler(db, ing, options.Asker, ui, options.QueryLimits))
 }
 
-func newHandler(db DB, ing Ingester, ui fs.FS, limits graph.QueryLimits) http.Handler {
+func newHandler(db DB, ing Ingester, asker Asker, ui fs.FS, limits graph.QueryLimits) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/health", handleHealth(db))
 	mux.HandleFunc("GET /api/repos", handleListRepos(db))
@@ -66,6 +67,8 @@ func newHandler(db DB, ing Ingester, ui fs.FS, limits graph.QueryLimits) http.Ha
 	mux.HandleFunc("POST /api/queries/{id}", handleQuestion(db))
 	mux.HandleFunc("POST /api/cypher", handleCypher(db, limits))
 	mux.HandleFunc("GET /api/cypher/schema", handleSchema(db))
+	mux.HandleFunc("GET /api/ask/providers", handleProviders(asker))
+	mux.HandleFunc("POST /api/ask", handleAsk(asker))
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "not found")
 	})

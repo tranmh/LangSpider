@@ -188,16 +188,31 @@ func TestDatabaseRefusesWrites(t *testing.T) {
 	}
 }
 
-// What the check of queries is there for: Neo4j does not take these for writes.
-func TestDatabaseAllowsWhatOnlyTheCheckStops(t *testing.T) {
+// Neo4j does not take LOAD CSV for a write, so in a read transaction only the
+// check of queries stops it, or else the settings in docker-compose.yml. Those
+// are tested with the check bypassed, and also keep APOC from loading what could
+// reach files, addresses or other queries.
+func TestDatabaseCannotReachOut(t *testing.T) {
 	c := testClient(t)
-	const query = `LOAD CSV FROM 'http://127.0.0.1:7474/nothing-here' AS line RETURN line`
-	_, _, err := c.runInReadTransaction(t.Context(), query, nil, testLimits)
-	if err != nil && strings.Contains(err.Error(), "read access mode") {
-		t.Errorf("Neo4j now refuses LOAD CSV itself: %v", err)
-	}
-	if _, err := c.RunReadOnly(t.Context(), "", query, nil, testLimits); err == nil || !strings.Contains(err.Error(), "LOAD is not allowed") {
-		t.Errorf("LOAD CSV: %v", err)
+	const byNetwork, byFile, unknown = "cypher_ip_blocklist", "allow_csv_import_from_file_urls", "There is no procedure"
+	for query, reason := range map[string]string{
+		`LOAD CSV FROM 'http://127.0.0.1:7474/' AS line RETURN line`: byNetwork,
+		`LOAD CSV FROM 'http://[::1]:7474/' AS line RETURN line`:     byNetwork,
+		`LOAD CSV FROM 'ftp://127.0.0.1/x' AS line RETURN line`:      byNetwork,
+		`LOAD CSV FROM 'file:///etc/passwd' AS line RETURN line`:     byFile,
+		`CALL apoc.load.json('http://127.0.0.1:7474/')`:              unknown,
+		`CALL apoc.load.xml('file:///etc/passwd')`:                   unknown,
+		`CALL apoc.import.csv([], [], {})`:                           unknown,
+		`CALL apoc.export.csv.all('x', {})`:                          unknown,
+		`CALL apoc.cypher.run('RETURN 1', {})`:                       unknown,
+		`CALL apoc.periodic.iterate('RETURN 1', 'RETURN 1', {})`:     unknown,
+	} {
+		if _, _, err := c.runInReadTransaction(t.Context(), query, nil, testLimits); err == nil || !strings.Contains(err.Error(), reason) {
+			t.Errorf("%s\n got %v, want %s. Is the database set up like in docker-compose.yml?", query, err, reason)
+		}
+		if _, err := c.RunReadOnly(t.Context(), "", query, nil, testLimits); err == nil || !strings.Contains(err.Error(), "allowed") {
+			t.Errorf("%s passes the check: %v", query, err)
+		}
 	}
 }
 

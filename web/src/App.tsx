@@ -1,5 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { api, type GraphNode, type GraphQuery, type Params, type Repo } from "./api";
+import { api, type Graph, type Highlight, type GraphNode, type GraphQuery, type Params, type Repo } from "./api";
 import { AddRepoDialog } from "./components/AddRepoDialog";
 import { FileDetails, RepoDetails } from "./components/DetailsPanel";
 import { Dialog } from "./components/Dialog";
@@ -25,12 +25,16 @@ import { callFocus, callScope, coloringOf, LIMITS, openRepo, openView, useViewSt
 // The drawer starts closed, and the editor is large.
 const QuestionsPanel = lazy(() => import("./components/QuestionsPanel").then((m) => ({ default: m.QuestionsPanel })));
 const CypherPanel = lazy(() => import("./components/CypherPanel").then((m) => ({ default: m.CypherPanel })));
+const AskPanel = lazy(() => import("./components/AskPanel").then((m) => ({ default: m.AskPanel })));
 
 const viewTitles = { files: "Files", packages: "Packages", calls: "Calls" };
 
 const LAST_REPO = "langspider.repo";
 const EXPAND_LIMIT = 150; // nodes added at once
 const NEIGHBOR_LIMIT = 10_000; // the details panel lists all of them
+
+/** On which side of its root the answer of a built-in question lies. */
+const sideOf = (question: string) => (question === "dependents" ? "in" : question === "dependencies" || question === "shortest-path" ? "out" : undefined);
 
 export function App() {
   const [theme, toggleTheme] = useTheme();
@@ -105,11 +109,11 @@ export function App() {
   const answer = { ...answered, data: current?.data };
 
   // Results on the canvas, in place of the view
-  const [queried, setQueried] = useState<LoadedGraph>(); // by the Cypher console
+  const [queried, setQueried] = useState<LoadedGraph>(); // by the Cypher console or the model
+  const [queriedBy, setQueriedBy] = useState({ by: "", title: "" }); // "console" or the id of an answer
   const answerGraph = useMemo(() => {
     if (!current?.data.graph) return undefined;
-    const side = current.id === "dependents" ? "in" : current.id === "dependencies" || current.id === "shortest-path" ? "out" : undefined;
-    return resultGraph(current.repo, `result ${current.key}`, current.data.graph, current.data.highlight, side);
+    return resultGraph(current.repo, `result ${current.key}`, current.data.graph, current.data.highlight, sideOf(current.id));
   }, [answered.data]);
   const plainResult = queried?.repo === view.repo ? queried : view.show ? answerGraph : undefined;
   const [expandedResult, setExpandedResult] = useState<LoadedGraph>();
@@ -132,6 +136,16 @@ export function App() {
   };
   const queries = useRef(0); // shown so far
   const [opened, setOpened] = useState<{ query: string }>(); // in the console
+  const openInConsole = (query: string) => {
+    setOpened({ query });
+    patch({ panel: "cypher" });
+  };
+  const showQueried = (by: string, title: string, found: Graph | undefined, builtin?: { id: string; highlight?: Highlight }) => {
+    setQueried(found && resultGraph(view.repo, `query ${++queries.current}`, found, builtin?.highlight, builtin && sideOf(builtin.id)));
+    setQueriedBy({ by, title });
+    patch({ show: false, node: "" });
+  };
+  const queriedShown = queried !== undefined && queried === plainResult ? queriedBy.by : "";
 
   const coloring = coloringOf(view);
   const grouping = useMemo(
@@ -336,7 +350,7 @@ export function App() {
           {result && (
             <div className="result-bar" role="status">
               <span>
-                Showing {queried ? "query result" : <strong>{question?.title}</strong>} · {plural(result.nodes.size, "node")}
+                Showing {queried && !queriedBy.title ? "query result" : <strong>{queried ? queriedBy.title : question?.title}</strong>} · {plural(result.nodes.size, "node")}
                 {result.nodes.size < result.total.nodes && ` of ${count(result.total.nodes)}`}
               </span>
               <button className="button" onClick={() => open({ node: "" })}>
@@ -469,10 +483,7 @@ export function App() {
                 }}
                 onShow={showAnswer}
                 onNode={(id) => void navigate(id)}
-                onCypher={(query) => {
-                  setOpened({ query });
-                  patch({ panel: "cypher" });
-                }}
+                onCypher={openInConsole}
               />
             </Suspense>
           ),
@@ -482,12 +493,29 @@ export function App() {
                 repo={repo.id}
                 opened={opened}
                 selected={selected?.id ?? ""}
-                shown={queried !== undefined && queried === plainResult}
-                onShow={(found) => {
-                  setQueried(found && resultGraph(repo.id, `query ${++queries.current}`, found.graph));
-                  patch({ show: false, node: "" });
-                }}
+                shown={queriedShown === "console"}
+                onShow={(found) => showQueried("console", "", found?.graph)}
                 onNode={(id) => void navigate(id)}
+              />
+            </Suspense>
+          ),
+          ask: repo && (
+            <Suspense fallback={<p className="panel-note">Loading</p>}>
+              <AskPanel
+                key={repo.id}
+                repo={repo.id}
+                view={view.view}
+                selected={selected}
+                question={view.ask}
+                shown={queriedShown}
+                onAsk={(ask) => patch({ ask })}
+                onShow={showQueried}
+                onNode={(id) => void navigate(id)}
+                onCypher={openInConsole}
+                onQuestion={(question, params) => {
+                  setQueried(undefined);
+                  patch({ panel: "questions", question, params, show: true });
+                }}
               />
             </Suspense>
           ),
