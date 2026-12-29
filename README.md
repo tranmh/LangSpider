@@ -89,6 +89,14 @@ bin/langspider ingest https://github.com/spf13/cobra
 bin/langspider ingest ~/src/my-project
 ```
 
+To get the graphs as a file instead, without Neo4j or Docker, use `export`. It analyses the repo in the same way and writes what `ingest` would store, together with the summary, to a JSON file:
+
+```sh
+bin/langspider export ~/src/my-project my-project.json
+```
+
+The file has a `format` field (`langspider-export/1`), the `source`, the `summary`, and a `snapshot` with the files, imports, packages, functions, types, inheritances and calls, each call with its `Confidence`. It suits scripts and pipelines that want the call graph of a repo, such as comparing an original program with a translation of it.
+
 Remote repos are cloned without history into the cache directory. Local directories are only read. `bin/langspider help` lists all commands and settings, and `make down` (or `make stop`) stops LangSpider and Neo4j and keeps the data. The server writes its log to `bin/langspider.log`.
 
 If port 8080 is taken, choose another address: `LANGSPIDER_ADDR=127.0.0.1:8090 make up`. To run the server in the foreground instead, use `make db build` and then `bin/langspider serve`.
