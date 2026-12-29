@@ -75,12 +75,10 @@ You need:
 In the directory of this repo:
 
 ```sh
-make up       # start Neo4j in Docker and wait until it is ready
-make build    # build the UI and bin/langspider
-bin/langspider serve
+make up       # start Neo4j, build LangSpider and run it in the background
 ```
 
-The first build compiles eight parsers, so it takes longer than later ones. Then open <http://127.0.0.1:8080>, choose **Add repository**, and enter a git URL or the path of a local directory, for example `https://github.com/spf13/cobra`.
+`make start` does the same. The first build compiles eight parsers, so it takes longer than later ones. Then open <http://localhost:8080>, choose **Add repository**, and enter a git URL or the path of a local directory, for example `https://github.com/spf13/cobra`.
 
 ![The dialog after redis has been analysed](docs/screenshots/add-repo-redis.png)
 
@@ -91,9 +89,9 @@ bin/langspider ingest https://github.com/spf13/cobra
 bin/langspider ingest ~/src/my-project
 ```
 
-Remote repos are cloned without history into the cache directory. Local directories are only read. `bin/langspider help` lists all commands and settings, and `make down` stops Neo4j and keeps its data.
+Remote repos are cloned without history into the cache directory. Local directories are only read. `bin/langspider help` lists all commands and settings, and `make down` (or `make stop`) stops LangSpider and Neo4j and keeps the data. The server writes its log to `bin/langspider.log`.
 
-If port 8080 is taken, choose another address: `LANGSPIDER_ADDR=127.0.0.1:8090 bin/langspider serve`.
+If port 8080 is taken, choose another address: `LANGSPIDER_ADDR=127.0.0.1:8090 make up`. To run the server in the foreground instead, use `make db build` and then `bin/langspider serve`.
 
 ## Using it
 
@@ -329,8 +327,11 @@ The canvas is meant for a GPU. With software rendering, graphs of thousands of n
 
 ```
 make help     list the targets
-make up       start Neo4j in Docker and wait until it is ready
-make down     stop Neo4j; its data stays in a Docker volume
+make up       start Neo4j and LangSpider in the background; the UI is then at http://localhost:8080
+make start    the same as make up
+make down     stop LangSpider and Neo4j; the data stays in a Docker volume
+make stop     the same as make down
+make db       start only Neo4j in Docker and wait until it is ready
 make dev      run the API on 127.0.0.1:8080 and the UI with live reload on http://localhost:5173
 make build    build the UI and bin/langspider, which contains it
 make test     run the Go tests
