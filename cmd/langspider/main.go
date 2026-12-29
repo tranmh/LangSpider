@@ -28,6 +28,9 @@ const usage = `LangSpider stores the dependency graphs of git repos in Neo4j and
 Usage:
   langspider serve              run the web UI and its API, by default on http://127.0.0.1:8080
   langspider ingest <url|path>  analyse a git repo, or do so again, and store its graphs
+  langspider export <url|path> <file.json>
+                                analyse it the same way, but write its graphs to a JSON file;
+                                needs no database
   langspider help               show this text
 
 A repo is an https, ssh or git URL, like https://github.com/spf13/cobra, or a local directory.
@@ -106,6 +109,8 @@ func main() {
 		return
 	case len(args) == 2 && args[0] == "ingest":
 		run = func(cfg config) error { return runIngest(cfg, args[1]) }
+	case len(args) == 3 && args[0] == "export":
+		run = func(cfg config) error { return runExport(cfg, args[1], args[2]) }
 	default:
 		fmt.Fprintf(os.Stderr, "langspider: cannot make sense of %q\n\n%s", strings.Join(args, " "), usage)
 		os.Exit(2)
